@@ -30,6 +30,7 @@ export const ROTULO_DA_ACAO = {
   simular: 'Simular',
   manter_plano_contas: 'Manter plano de contas',
   manter_centros_custo: 'Manter centros de custo',
+  manter: 'Manter',
   preparar_rascunho: 'Preparar rascunho',
   preparar: 'Preparar',
   efetivar: 'Efetivar',
@@ -100,6 +101,11 @@ export const CATALOGO = [
         id: 'estrutura_contabil',
         rotulo: 'Estrutura contábil',
         acoes: ['consultar', 'manter_plano_contas', 'manter_centros_custo', 'arquivar', 'reativar'],
+      },
+      {
+        id: 'plano_referencial',
+        rotulo: 'Plano referencial',
+        acoes: ['consultar', 'manter'],
       },
       {
         id: 'lancamentos',
