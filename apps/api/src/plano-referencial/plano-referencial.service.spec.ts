@@ -38,6 +38,42 @@ describe('PlanoReferencialService', () => {
     vi.mocked(comContextoHumano).mockImplementation(async (_pool, _contexto, executar) => executar({ query: mocks.query } as never));
   });
 
+  it('prévia CSV válida informa cobertura e não altera decisões do rascunho', async () => {
+    mocks.query.mockImplementation(async (sql: string) => {
+      if (/from app\.company_reference_mapping\s+where id=\$1 and company_id=\$2 for update/u.test(sql)) {
+        return { rows: [{ packageId: 'pkg-2025', revision: 2, status: 'DRAFT', discardedAt: null }] };
+      }
+      if (sql.includes('from app.company_reference_mapping_entry e')) return { rows: [] };
+      if (sql.includes('select id,codigo,classe_contabil')) return { rows: [{ id: 'account-1', codigo: '1.1', classe_contabil: 'ASSET', politica_centro_custo: 'FORBIDDEN', tipo: 'analitica', arquivada: false }] };
+      if (sql.includes('select id,codigo,tipo,arquivada')) return { rows: [] };
+      if (sql.includes('from app.list_reference_accounting_accounts($1) order by code')) return { rows: [{ code: '1.01', source_nature: '1', account_type: 'A', status: 'ACTIVE', valid_from: null, valid_to: null }] };
+      if (sql.includes('from app.list_reference_accounting_packages()')) return { rows: [{ id: 'pkg-2025', status: 'AVAILABLE', canonicalSha256: 'a'.repeat(64) }] };
+      if (sql.includes('select id,codigo as code,classe_contabil')) return { rows: [{ id: 'account-1', code: '1.1', accountClass: 'ASSET', eligible: true, complete: true }] };
+      if (sql.includes('select id,codigo as code,(tipo=')) return { rows: [] };
+      if (sql.includes('cross join app.company_reference_mapping')) return { rows: [{ code: '1.01', sourceNature: '1', accountType: 'A', status: 'ACTIVE', valid: true }] };
+      if (sql.includes('select codigo as code from app.conta_contabil')) return { rows: [{ code: '1.1' }] };
+      if (sql.includes('insert into app.company_reference_mapping_import')) return { rows: [{ id: 'preview-1' }] };
+      return { rows: [] };
+    });
+    const service = new PlanoReferencialService({ instancia: {} } as never);
+    const csv = Buffer.from('codigo_conta;codigo_centro_custo;decisao;codigo_referencial;justificativa\n1.1;;MAPPED;1.01;\n');
+    const result = await service.previsualizarCsv({ tenantId: 'tenant-1', usuarioId: 'user-1' },
+      'company-1', 'mapping-1', 2, csv, 'corr-1');
+    expect(result).toMatchObject({ status: 'PREVIEW', created: 1,
+      coverage: { total: 1, mapped: 1, pending: 0 }, errors: [] });
+    expect(mocks.query.mock.calls.some(([sql]) => String(sql).startsWith('update app.company_reference_mapping_entry'))).toBe(false);
+  });
+
+  it('confirmação CSV recusa revisão alterada antes de gravar decisões', async () => {
+    mocks.query.mockResolvedValueOnce({ rows: [{ fileHash: 'a'.repeat(64), expectedRevision: 2,
+      status: 'PREVIEW', summary: { fingerprint: 'fingerprint', created: 1, changed: 0, unchanged: 0 }, rows: [] }] })
+      .mockResolvedValueOnce({ rows: [{ packageId: 'pkg-2025', revision: 3, status: 'DRAFT', discardedAt: null }] });
+    const service = new PlanoReferencialService({ instancia: {} } as never);
+    await expect(service.confirmarCsv({ tenantId: 'tenant-1', usuarioId: 'user-1' }, 'company-1', 'mapping-1',
+      'preview-1', 'a'.repeat(64), 2, 'corr-1')).rejects.toMatchObject({ codigo: 'REFERENCE_MAPPING_VERSION_CONFLICT' });
+    expect(mocks.query).toHaveBeenCalledTimes(2);
+  });
+
   it('retorna INDETERMINATE quando o catálogo oficial está vazio', async () => {
     mocks.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: 'company-1', name: 'Empresa', cnpj: '123' }] })
       .mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });

@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { avaliarAplicabilidadeReferencial, CODIGOS_DE_ERRO, ErroDeDominio, hashMapeamentoReferencial, naturezaReferencialDaClasse, validarPublicacaoReferencial, type DecisaoReferencial, type PacoteReferencial, type RegimeReferencial } from '@contaia/domain';
 import { comContextoHumano } from '@contaia/db';
+import { lerCsv } from '@contaia/shared';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { PoolDoBanco } from '../banco/pool.provider';
@@ -12,6 +14,8 @@ type LinhaPacote = Readonly<{
   sourceSha256: string; canonicalSha256: string; status: PacoteReferencial['status'];
 }>;
 type DecisaoEntrada = Readonly<{ accountCode: string; centerCode: string | null; kind: 'MAPPED' | 'NOT_APPLICABLE'; referenceCode: string | null; reason: string | null }>;
+type ErroCsv = Readonly<{ line: number | null; code: string; message: string }>;
+const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 @Injectable()
 export class PlanoReferencialService {
@@ -172,7 +176,12 @@ export class PlanoReferencialService {
 
   atualizarDecisoes(ator: Ator, companyId: string, mappingId: string, expectedRevision: number,
     entradas: readonly DecisaoEntrada[], correlationId: string) {
-    return this.contexto(ator, async (cliente) => {
+    return this.contexto(ator, (cliente) => this.atualizarDecisoesDentro(cliente, ator, companyId, mappingId,
+      expectedRevision, entradas, correlationId, false));
+  }
+
+  private async atualizarDecisoesDentro(cliente: PoolClient, ator: Ator, companyId: string, mappingId: string,
+    expectedRevision: number, entradas: readonly DecisaoEntrada[], correlationId: string, apenasValidar: boolean) {
       const { rows: mappings } = await cliente.query<{ id: string; packageId: string; revision: number; status: string; discardedAt: Date | null }>(
         `select id,package_id as "packageId",revision,status,discarded_at as "discardedAt" from app.company_reference_mapping
          where id=$1 and company_id=$2 for update`, [mappingId, companyId]);
@@ -188,10 +197,10 @@ export class PlanoReferencialService {
       const { rows: centers } = await cliente.query<{ id: string; code: string; eligible: boolean }>(
         `select id,codigo as code,(tipo='analitica' and not arquivada) as eligible from app.centro_custo where empresa_id=$1`, [companyId]);
       const { rows: references } = await cliente.query<{ code: string; sourceNature: string; status: string; accountType: string; valid: boolean }>(
-        `select code,source_nature as "sourceNature",status,account_type as "accountType",
-          (valid_from is null or valid_from<=make_date(m.calendar_year,12,31))
-          and (valid_to is null or valid_to>=make_date(m.calendar_year,1,1)) as valid
-         from app.list_reference_accounting_accounts($1)
+        `select r.code,r.source_nature as "sourceNature",r.status,r.account_type as "accountType",
+          (r.valid_from is null or r.valid_from<=make_date(m.calendar_year,12,31))
+          and (r.valid_to is null or r.valid_to>=make_date(m.calendar_year,1,1)) as valid
+         from app.list_reference_accounting_accounts($1) r
          cross join app.company_reference_mapping m where m.id=$2`, [mapping.packageId, mappingId]);
       const accountsByCode = new Map(accounts.map((item) => [item.code, item]));
       const centersByCode = new Map(centers.map((item) => [item.code, item]));
@@ -224,6 +233,7 @@ export class PlanoReferencialService {
           referenceCode: item.referenceCode, reason: item.reason, authorId: ator.usuarioId,
           reviewedBy: item.kind === 'NOT_APPLICABLE' ? ator.usuarioId : null });
       }
+      if (apenasValidar) return { mappingId, revision: expectedRevision, decisions: decisions.length, status: 'DRAFT' as const };
       await cliente.query(`update app.company_reference_mapping_entry set active=false where mapping_id=$1 and active`, [mappingId]);
       for (const decision of decisions) {
         await cliente.query(`insert into app.company_reference_mapping_entry
@@ -238,6 +248,162 @@ export class PlanoReferencialService {
         values($1,$2,$3,$4,'DRAFT_DECISIONS_UPDATED','SUCESSO',$5::jsonb,$6)`,
       [ator.tenantId, companyId, mappingId, ator.usuarioId, JSON.stringify({ count: decisions.length, revision }), correlationId]);
       return { mappingId, revision, decisions: decisions.length, status: 'DRAFT' as const };
+  }
+
+  private async fingerprintCsv(cliente: PoolClient, companyId: string, packageId: string) {
+    const accounts = await cliente.query(`select id,codigo,classe_contabil,politica_centro_custo,tipo,arquivada
+      from app.conta_contabil where empresa_id=$1 order by codigo,id`, [companyId]);
+    const centers = await cliente.query(`select id,codigo,tipo,arquivada from app.centro_custo
+      where empresa_id=$1 order by codigo,id`, [companyId]);
+    const references = await cliente.query(`select code,source_nature,account_type,status,valid_from,valid_to
+      from app.list_reference_accounting_accounts($1) order by code`, [packageId]);
+    const sourcePackage = (await this.pacotes(cliente)).find((item) => item.id === packageId);
+    if (sourcePackage?.status !== 'AVAILABLE') throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_PACKAGE_REVOKED,
+      'O pacote não está disponível para importação.');
+    return hash({ accounts: accounts.rows, centers: centers.rows, references: references.rows,
+      packageHash: sourcePackage.canonicalSha256 });
+  }
+
+  private async estadoCsv(cliente: PoolClient, companyId: string, mappingId: string) {
+    const { rows } = await cliente.query<DecisaoEntrada>(`select a.codigo as "accountCode",c.codigo as "centerCode",
+      e.kind,e.reference_code as "referenceCode",e.reason
+      from app.company_reference_mapping_entry e join app.conta_contabil a on a.id=e.account_id
+      left join app.centro_custo c on c.id=e.center_id
+      where e.mapping_id=$1 and e.company_id=$2 and e.active order by a.codigo,c.codigo`, [mappingId, companyId]);
+    return rows;
+  }
+
+  private combinarCsv(anteriores: readonly DecisaoEntrada[], novas: readonly DecisaoEntrada[]) {
+    const key = (item: DecisaoEntrada) => `${item.accountCode}\u0000${item.centerCode ?? ''}`;
+    const merged = new Map(anteriores.map((item) => [key(item), item]));
+    let created = 0; let changed = 0; let unchanged = 0;
+    for (const item of novas) {
+      const old = merged.get(key(item));
+      if (old === undefined) created++;
+      else if (old.kind === item.kind && old.referenceCode === item.referenceCode && old.reason === item.reason) unchanged++;
+      else changed++;
+      merged.set(key(item), item);
+    }
+    return { decisions: [...merged.values()], created, changed, unchanged };
+  }
+
+  previsualizarCsv(ator: Ator, companyId: string, mappingId: string, expectedRevision: number,
+    bytes: Uint8Array, correlationId: string) {
+    return this.contexto(ator, async (cliente) => {
+      const mapping = (await cliente.query<{ packageId: string; revision: number; status: string; discardedAt: Date | null }>(
+        `select package_id as "packageId",revision,status,discarded_at as "discardedAt"
+         from app.company_reference_mapping where id=$1 and company_id=$2 for update`, [mappingId, companyId])).rows[0];
+      if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Rascunho não encontrado.');
+      if (mapping.status !== 'DRAFT' || mapping.discardedAt !== null || mapping.revision !== expectedRevision) {
+        throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_VERSION_CONFLICT, 'O rascunho mudou; atualize antes da prévia.');
+      }
+      const fileHash = createHash('sha256').update(bytes).digest('hex');
+      const errors: ErroCsv[] = [];
+      const rows: DecisaoEntrada[] = [];
+      let lineCount = 0;
+      try {
+        const csv = lerCsv(bytes);
+        const expected = ['codigo_conta', 'codigo_centro_custo', 'decisao', 'codigo_referencial', 'justificativa'];
+        lineCount = csv.registros.length;
+        if (csv.cabecalho.length !== expected.length || expected.some((column, index) => csv.cabecalho[index] !== column)) {
+          errors.push({ line: 1, code: 'CSV_HEADER_INVALID', message: `Cabeçalho obrigatório: ${expected.join(';')}.` });
+        } else {
+          const seen = new Set<string>();
+          for (const row of csv.registros) {
+            const [accountCode = '', centerText = '', kind = '', referenceText = '', reasonText = ''] = row.celulas.map((cell) => cell.trim());
+            const centerCode = centerText || null;
+            const pair = `${accountCode}\u0000${centerCode ?? ''}`;
+            if (row.camposAMais || !accountCode || (kind !== 'MAPPED' && kind !== 'NOT_APPLICABLE')
+              || (kind === 'MAPPED' && (!referenceText || reasonText !== ''))
+              || (kind === 'NOT_APPLICABLE' && (referenceText !== '' || !reasonText))) {
+              errors.push({ line: row.numeroDaLinha, code: 'REFERENCE_MAPPING_CSV_INVALID', message: 'Linha sem conta, decisão ou campos compatíveis.' });
+            } else if (seen.has(pair)) {
+              errors.push({ line: row.numeroDaLinha, code: 'REFERENCE_MAPPING_DUPLICATE_PAIR', message: 'Conta e centro duplicados no arquivo.' });
+            } else {
+              seen.add(pair);
+              rows.push({ accountCode, centerCode, kind, referenceCode: referenceText || null, reason: reasonText || null });
+            }
+          }
+        }
+      } catch (cause) {
+        if (!(cause instanceof ErroDeDominio)) throw cause;
+        errors.push({ line: null, code: cause.codigo, message: cause.message });
+      }
+      const current = await this.estadoCsv(cliente, companyId, mappingId);
+      const merged = this.combinarCsv(current, rows);
+      const fingerprint = await this.fingerprintCsv(cliente, companyId, mapping.packageId);
+      if (errors.length === 0) {
+        try {
+          await this.atualizarDecisoesDentro(cliente, ator, companyId, mappingId, expectedRevision,
+            merged.decisions, correlationId, true);
+        } catch (cause) {
+          if (!(cause instanceof ErroDeDominio)) throw cause;
+          errors.push({ line: null, code: cause.codigo, message: cause.message });
+        }
+      }
+      const base = new Map(merged.decisions.filter((item) => item.centerCode === null).map((item) => [item.accountCode, item]));
+      const eligible = (await cliente.query<{ code: string }>(`select codigo as code from app.conta_contabil
+        where empresa_id=$1 and tipo='analitica' and not arquivada order by codigo`, [companyId])).rows;
+      const mapped = eligible.filter((item) => base.get(item.code)?.kind === 'MAPPED').length;
+      const notApplicable = eligible.filter((item) => base.get(item.code)?.kind === 'NOT_APPLICABLE').length;
+      const coverage = { total: eligible.length, mapped, notApplicable,
+        pending: eligible.length - mapped - notApplicable,
+        exceptions: merged.decisions.filter((item) => item.centerCode !== null).length };
+      const status = errors.length === 0 ? 'PREVIEW' : 'REJECTED';
+      const summary = { lineCount, created: merged.created, changed: merged.changed, unchanged: merged.unchanged,
+        coverage, errors, fingerprint };
+      const preview = (await cliente.query<{ id: string }>(`insert into app.company_reference_mapping_import
+        (tenant_id,company_id,mapping_id,file_sha256,expected_revision,status,summary,rows,actor_id,correlation_id)
+        values($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10) returning id`,
+      [ator.tenantId, companyId, mappingId, fileHash, expectedRevision, status,
+        JSON.stringify(summary), JSON.stringify(rows), ator.usuarioId, correlationId])).rows[0];
+      if (preview === undefined) throw new Error('REFERENCE_CSV_PREVIEW_INSERT_FAILED');
+      await cliente.query(`insert into app.company_reference_mapping_event
+        (tenant_id,company_id,mapping_id,actor_id,action,result,details,correlation_id)
+        values($1,$2,$3,$4,'CSV_PREVIEWED',$5,$6::jsonb,$7)`,
+      [ator.tenantId, companyId, mappingId, ator.usuarioId, errors.length ? 'RECUSADO' : 'SUCESSO',
+        JSON.stringify({ previewId: preview.id, fileHash, status, lineCount, errors: errors.length }), correlationId]);
+      return { previewId: preview.id, fileHash, expectedRevision, status, ...summary };
+    });
+  }
+
+  confirmarCsv(ator: Ator, companyId: string, mappingId: string, previewId: string,
+    fileHash: string, expectedRevision: number, correlationId: string) {
+    return this.contexto(ator, async (cliente) => {
+      const preview = (await cliente.query<{ fileHash: string; expectedRevision: number; status: string;
+        summary: { fingerprint: string; created: number; changed: number; unchanged: number; coverage: unknown };
+        rows: DecisaoEntrada[] }>(`select file_sha256 as "fileHash",expected_revision as "expectedRevision",status,summary,rows
+        from app.company_reference_mapping_import where id=$1 and mapping_id=$2 and company_id=$3 for update`,
+      [previewId, mappingId, companyId])).rows[0];
+      if (preview === undefined || preview.fileHash.trim() !== fileHash || preview.expectedRevision !== expectedRevision) {
+        throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_VERSION_CONFLICT, 'Prévia ou arquivo divergente.');
+      }
+      const response = { mappingId, revision: expectedRevision + 1, previewId, fileHash,
+        created: preview.summary.created, changed: preview.summary.changed,
+        unchanged: preview.summary.unchanged, coverage: preview.summary.coverage };
+      if (preview.status === 'APPLIED') return response;
+      if (preview.status !== 'PREVIEW') throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_CSV_INVALID, 'A prévia contém erros.');
+      const mapping = (await cliente.query<{ packageId: string; revision: number; status: string; discardedAt: Date | null }>(
+        `select package_id as "packageId",revision,status,discarded_at as "discardedAt"
+         from app.company_reference_mapping where id=$1 and company_id=$2 for update`, [mappingId, companyId])).rows[0];
+      if (mapping === undefined || mapping.status !== 'DRAFT' || mapping.discardedAt !== null || mapping.revision !== expectedRevision) {
+        throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_VERSION_CONFLICT, 'Rascunho alterado desde a prévia.');
+      }
+      const fingerprint = await this.fingerprintCsv(cliente, companyId, mapping.packageId);
+      if (fingerprint !== preview.summary.fingerprint) {
+        throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_VERSION_CONFLICT, 'Cadastros ou pacote mudaram desde a prévia.');
+      }
+      const current = await this.estadoCsv(cliente, companyId, mappingId);
+      const merged = this.combinarCsv(current, preview.rows);
+      await this.atualizarDecisoesDentro(cliente, ator, companyId, mappingId, expectedRevision,
+        merged.decisions, correlationId, false);
+      await cliente.query(`update app.company_reference_mapping_import set status='APPLIED' where id=$1`, [previewId]);
+      await cliente.query(`insert into app.company_reference_mapping_event
+        (tenant_id,company_id,mapping_id,actor_id,action,result,details,correlation_id)
+        values($1,$2,$3,$4,'CSV_APPLIED','SUCESSO',$5::jsonb,$6)`,
+      [ator.tenantId, companyId, mappingId, ator.usuarioId,
+        JSON.stringify({ previewId, fileHash, count: preview.rows.length, revision: response.revision }), correlationId]);
+      return response;
     });
   }
 

@@ -50,6 +50,14 @@ const VersaoSchema = z.object({
   events: z.array(z.object({ action: z.string(), result: z.string(), occurredAt: z.string() })),
 });
 
+const PreviaCsvSchema = z.object({
+  previewId: z.string(), fileHash: z.string(), expectedRevision: z.number(), status: z.enum(['PREVIEW', 'REJECTED']),
+  lineCount: z.number(), created: z.number(), changed: z.number(), unchanged: z.number(),
+  coverage: z.object({ total: z.number(), mapped: z.number(), notApplicable: z.number(),
+    pending: z.number(), exceptions: z.number() }),
+  errors: z.array(z.object({ line: z.number().nullable(), code: z.string(), message: z.string() })),
+});
+
 const ReferenciaPicker = ({ label, value, options, disabled, onChange }: {
   label: string; value: string; options: readonly { code: string; description: string; parentCode: string | null;
     sourceNature: string; validFrom: string | null; validTo: string | null }[];
@@ -113,6 +121,8 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const [taxRegime, setTaxRegime] = useState<'LUCRO_PRESUMIDO' | 'SIMPLES_NACIONAL'>('LUCRO_PRESUMIDO');
   const [buscaConta, setBuscaConta] = useState('');
   const [versaoId, setVersaoId] = useState<string | null>(null);
+  const [arquivoCsv, setArquivoCsv] = useState<File | null>(null);
+  const [previaCsv, setPreviaCsv] = useState<z.infer<typeof PreviaCsvSchema> | null>(null);
   const [edicaoExcecoes, setEdicaoExcecoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const [edicaoDecisoes, setEdicaoDecisoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const consulta = useQuery({
@@ -188,8 +198,31 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
           ...Object.entries(decisoes).flatMap(([accountCode, item]) => item.kind === '' ? [] : [{ accountCode, centerCode: null,
           kind: item.kind, referenceCode: item.kind === 'MAPPED' ? item.referenceCode || null : null,
           reason: item.kind === 'NOT_APPLICABLE' ? item.reason || null : null }])] }) }),
-    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); toast.success('Decisões do rascunho salvas.'); await invalidar(); },
+    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); setPreviaCsv(null); toast.success('Decisões do rascunho salvas.'); await invalidar(); },
     onError: () => toast.error('Não foi possível salvar. Atualize o rascunho e tente novamente.'),
+  });
+  const previsualizarCsv = useMutation({
+    mutationFn: async (arquivo: File) => {
+      const body = new FormData();
+      body.append('expectedRevision', String(rascunho?.revision));
+      body.append('arquivo', arquivo);
+      return PreviaCsvSchema.parse(await ler(`/empresas/${empresaId}/plano-referencial/rascunhos/${rascunho?.id}/csv/previsualizacao`,
+        { method: 'POST', body }));
+    },
+    onSuccess: setPreviaCsv,
+    onError: () => toast.error('Não foi possível analisar o CSV. Confira o formato e tente novamente.'),
+  });
+  const confirmarCsv = useMutation({
+    mutationFn: () => ler(`/empresas/${empresaId}/plano-referencial/rascunhos/${rascunho?.id}/csv/confirmacao`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+        previewId: previaCsv?.previewId, fileHash: previaCsv?.fileHash, expectedRevision: previaCsv?.expectedRevision,
+      }),
+    }),
+    onSuccess: async () => {
+      setPreviaCsv(null); setArquivoCsv(null); setEdicaoDecisoes(null); setEdicaoExcecoes(null);
+      toast.success('Importação CSV aplicada ao rascunho.'); await invalidar();
+    },
+    onError: () => toast.error('O rascunho ou os cadastros mudaram. Gere uma nova prévia antes de confirmar.'),
   });
   const publicar = useMutation({
     mutationFn: () => ler(`/empresas/${empresaId}/plano-referencial/rascunhos/${rascunho?.id}/publicacao`, { method: 'POST',
@@ -202,7 +235,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ expectedRevision: rascunho?.revision }),
     }),
-    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); toast.success('Rascunho descartado.'); await invalidar(); },
+    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); setPreviaCsv(null); toast.success('Rascunho descartado.'); await invalidar(); },
     onError: () => toast.error('Não foi possível descartar. Recarregue o rascunho.'),
   });
 
@@ -320,6 +353,27 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
               </article>;
             })}
         </div>
+        {!somenteLeitura ? <section className="grid gap-sm rounded-lg border border-border bg-card p-md" aria-label="Importação CSV referencial">
+          <div><h5 className="text-title-sm">Importar decisões por CSV</h5>
+            <p className="text-body-sm text-muted-foreground">Colunas: codigo_conta;codigo_centro_custo;decisao;codigo_referencial;justificativa. Centro vazio altera o vínculo-base. A prévia não modifica o rascunho.</p></div>
+          <label className="grid gap-xs text-label-md">Arquivo CSV
+            <input type="file" accept=".csv,text/csv" onChange={(event) => {
+              setArquivoCsv(event.target.files?.[0] ?? null); setPreviaCsv(null);
+            }} className="max-w-full text-body-sm file:mr-sm file:rounded-md file:border file:border-border file:bg-background file:px-sm file:py-xs" />
+          </label>
+          <div><Button variante="contorno" disabled={arquivoCsv === null || previsualizarCsv.isPending}
+            onClick={() => { if (arquivoCsv !== null) previsualizarCsv.mutate(arquivoCsv); }}>
+            {previsualizarCsv.isPending ? 'Analisando CSV…' : 'Gerar prévia CSV'}</Button></div>
+          {previaCsv !== null ? <div role="status" className="grid gap-sm rounded-md border border-border bg-muted p-md text-body-sm">
+            <p className="font-medium">{previaCsv.status === 'PREVIEW' ? 'Prévia válida' : 'Prévia com erros'} · {previaCsv.lineCount} linhas</p>
+            <p>{previaCsv.created} criações · {previaCsv.changed} alterações · {previaCsv.unchanged} sem mudança</p>
+            <p>Cobertura resultante: {previaCsv.coverage.mapped} mapeadas, {previaCsv.coverage.notApplicable} não aplicáveis, {previaCsv.coverage.pending} pendentes e {previaCsv.coverage.exceptions} exceções por centro.</p>
+            {previaCsv.errors.length > 0 ? <ul className="list-disc pl-lg">{previaCsv.errors.map((error, index) =>
+              <li key={`${error.line ?? 'global'}-${index}`}>Linha {error.line ?? 'geral'}: {error.message} ({error.code})</li>)}</ul> : null}
+            {previaCsv.status === 'PREVIEW' ? <div><Button variante="primaria" disabled={confirmarCsv.isPending || previaCsv.expectedRevision !== rascunho.revision}
+              onClick={() => confirmarCsv.mutate()}>{confirmarCsv.isPending ? 'Aplicando…' : 'Confirmar importação CSV'}</Button></div> : null}
+          </div> : null}
+        </section> : null}
         {!somenteLeitura ? <div className="flex flex-wrap justify-end gap-sm">
           <ConfirmacaoDeAcao gatilho={<Button variante="destrutiva">Descartar rascunho</Button>}
             titulo="Descartar rascunho referencial?" descricao={`As decisões do exercício ${calendarYear} deixarão de ser editáveis. O histórico de auditoria será preservado.`}

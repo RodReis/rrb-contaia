@@ -27,3 +27,13 @@ export const atualizarDecisoesReferencialSchema = z.object({
 export const publicarReferencialSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
 }).strict();
+
+export const previaCsvReferencialSchema = z.object({
+  expectedRevision: z.coerce.number().int().nonnegative(),
+}).strict();
+
+export const confirmarCsvReferencialSchema = z.object({
+  previewId: z.uuid(),
+  fileHash: z.string().regex(/^[0-9a-f]{64}$/u),
+  expectedRevision: z.number().int().nonnegative(),
+}).strict();

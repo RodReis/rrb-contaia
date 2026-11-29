@@ -1,11 +1,13 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { CODIGOS_DE_ERRO, ErroDeDominio } from '@contaia/domain';
 import { ExigePermissao, GuardDeAcao } from '../auth/acao.guard';
 import { autorDa, tenantDa } from '../auth/contexto-da-sessao';
 import { GuardDeEscopoDeEmpresa } from '../auth/escopo';
 import { GuardDeCadastro, GuardDeSessao, type RequisicaoAutenticada } from '../auth/sessao.guard';
 import { obterCorrelationId } from '../comum/problema';
 import { analisar } from '../escritorio/escritorio.dto';
-import { atualizarDecisoesReferencialSchema, consultaPlanoReferencialSchema, criarRascunhoReferencialSchema, publicarReferencialSchema } from './plano-referencial.dto';
+import { atualizarDecisoesReferencialSchema, confirmarCsvReferencialSchema, consultaPlanoReferencialSchema, criarRascunhoReferencialSchema, previaCsvReferencialSchema, publicarReferencialSchema } from './plano-referencial.dto';
 import { PlanoReferencialService } from './plano-referencial.service';
 
 @Controller('empresas/:empresaId/plano-referencial')
@@ -43,6 +45,26 @@ export class PlanoReferencialController {
     const dados = analisar(atualizarDecisoesReferencialSchema, body);
     return this.plano.atualizarDecisoes({ tenantId: tenantDa(req), usuarioId: autorDa(req).usuarioId }, empresaId,
       mappingId, dados.expectedRevision, dados.decisions, obterCorrelationId(req));
+  }
+
+  @Post('rascunhos/:mappingId/csv/previsualizacao')
+  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: 10 * 1024 * 1024, files: 1 } }))
+  previsualizarCsv(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
+    @Param('mappingId') mappingId: string, @Body() body: unknown, @UploadedFile() file?: { buffer: Buffer }) {
+    const dados = analisar(previaCsvReferencialSchema, body);
+    if (file === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_CSV_INVALID, 'Selecione um arquivo CSV.');
+    return this.plano.previsualizarCsv({ tenantId: tenantDa(req), usuarioId: autorDa(req).usuarioId }, empresaId,
+      mappingId, dados.expectedRevision, file.buffer, obterCorrelationId(req));
+  }
+
+  @Post('rascunhos/:mappingId/csv/confirmacao')
+  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  confirmarCsv(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
+    @Param('mappingId') mappingId: string, @Body() body: unknown) {
+    const dados = analisar(confirmarCsvReferencialSchema, body);
+    return this.plano.confirmarCsv({ tenantId: tenantDa(req), usuarioId: autorDa(req).usuarioId }, empresaId,
+      mappingId, dados.previewId, dados.fileHash, dados.expectedRevision, obterCorrelationId(req));
   }
 
   @Post('rascunhos/:mappingId/descarte')
