@@ -8,6 +8,8 @@ import { naturezaReferencialDaClasse } from '@contaia/domain';
 
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import { ConfirmacaoDeAcao } from '@/components/ui/confirmacao-de-acao';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ler } from '../importacao/api';
 
 const PacoteSchema = z.object({
@@ -25,7 +27,8 @@ const ConsultaSchema = z.object({
   mappings: z.array(z.object({ id: z.string(), calendarYear: z.number(), taxRegime: z.enum(['LUCRO_PRESUMIDO', 'SIMPLES_NACIONAL']),
     specialSituation: z.string().nullable(), packageId: z.string(), applicability: z.enum(['APPLICABLE', 'OPTIONAL']),
     status: z.enum(['DRAFT', 'PUBLISHED', 'SUPERSEDED']), version: z.number().nullable(), revision: z.number(),
-    canonicalSha256: z.string().nullable(), createdAt: z.string(), publishedAt: z.string().nullable() })),
+    canonicalSha256: z.string().nullable(), createdAt: z.string(), publishedAt: z.string().nullable(),
+    discardedAt: z.string().nullable().optional() })),
   eligibleAccounts: z.array(z.object({ id: z.string(), code: z.string(), name: z.string(), nature: z.string(),
     accountClass: z.string().nullable(), costCenterPolicy: z.string().nullable(), complete: z.boolean() })),
   referenceAccounts: z.array(z.object({ code: z.string(), description: z.string(), sourceNature: z.string(),
@@ -36,6 +39,47 @@ const ConsultaSchema = z.object({
 
 type DecisaoRascunho = { kind: 'MAPPED' | 'NOT_APPLICABLE' | ''; referenceCode: string; reason: string };
 
+const VersaoSchema = z.object({
+  mapping: z.object({ id: z.string(), status: z.enum(['DRAFT', 'PUBLISHED', 'SUPERSEDED']),
+    version: z.number().nullable(), canonicalSha256: z.string().nullable(), sourceDocument: z.string(),
+    sourceUrl: z.string(), packageRevision: z.string(), packageSha256: z.string(),
+    packageCanonicalSha256: z.string(), discardedAt: z.string().nullable() }),
+  decisions: z.array(z.object({ accountCode: z.string(), centerCode: z.string().nullable(),
+    kind: z.enum(['MAPPED', 'NOT_APPLICABLE']), referenceCode: z.string().nullable(), reason: z.string().nullable() })),
+  events: z.array(z.object({ action: z.string(), result: z.string(), occurredAt: z.string() })),
+});
+
+const ReferenciaPicker = ({ label, value, options, disabled, onChange }: {
+  label: string; value: string; options: readonly { code: string; description: string; parentCode: string | null;
+    sourceNature: string; validFrom: string | null; validTo: string | null }[];
+  disabled: boolean; onChange: (value: string) => void;
+}) => {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const matches = options.filter((option) => `${option.code} ${option.description}`.toLocaleLowerCase('pt-BR')
+    .includes(search.trim().toLocaleLowerCase('pt-BR'))).slice(0, 40);
+  const selected = options.find((option) => option.code === value);
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger asChild><Button type="button" variante="contorno" disabled={disabled}
+      aria-label={label} aria-expanded={open}>{selected ? `${selected.code} · ${selected.description}` : 'Selecionar referência'}</Button></PopoverTrigger>
+    <PopoverContent align="start" className="w-[min(28rem,calc(100vw-2rem))] p-sm">
+      <label className="grid gap-xs text-label-sm">Pesquisar conta referencial
+        <input value={search} onChange={(event) => setSearch(event.target.value)}
+          className="h-10 rounded-md border border-input bg-background px-sm text-body-sm" />
+      </label>
+      <ul className="mt-sm max-h-64 overflow-y-auto" aria-label="Resultados referenciais">
+        {matches.map((option) => <li key={option.code}><button type="button" onClick={() => { onChange(option.code); setOpen(false); }}
+          className="w-full rounded-sm p-sm text-left text-body-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <span className="font-mono">{option.code}</span> · {option.description}
+          <span className="block text-label-sm text-muted-foreground">Natureza {option.sourceNature} · pai {option.parentCode ?? 'raiz'} · vigência {option.validFrom ?? 'sem início'} a {option.validTo ?? 'aberta'}</span>
+        </button></li>)}
+      </ul>
+      {matches.length === 0 ? <p role="status" className="p-sm text-body-sm">Nenhuma referência encontrada.</p> : null}
+      {matches.length === 40 ? <p className="p-sm text-label-sm text-muted-foreground">Mostrando 40 resultados. Refine a busca.</p> : null}
+    </PopoverContent>
+  </Popover>;
+};
+
 const formatarHash = (hash: string): string => `${hash.slice(0, 12)}…${hash.slice(-8)}`;
 
 export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empresaId: string; somenteLeitura?: boolean }) => {
@@ -43,6 +87,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const [calendarYear, setCalendarYear] = useState('2025');
   const [taxRegime, setTaxRegime] = useState<'LUCRO_PRESUMIDO' | 'SIMPLES_NACIONAL'>('LUCRO_PRESUMIDO');
   const [buscaConta, setBuscaConta] = useState('');
+  const [versaoId, setVersaoId] = useState<string | null>(null);
   const [edicaoDecisoes, setEdicaoDecisoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const consulta = useQuery({
     queryKey: ['plano-referencial', empresaId, calendarYear, taxRegime],
@@ -53,7 +98,9 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   });
   const pacote = consulta.data?.packages.find((item) => item.id === consulta.data?.selectedPackageId);
   const pacotesHistoricos = consulta.data?.packages.filter((item) => item.status !== 'AVAILABLE') ?? [];
-  const rascunho = consulta.data?.mappings.find((item) => item.status === 'DRAFT');
+  const rascunho = consulta.data?.mappings.find((item) => item.status === 'DRAFT' && !item.discardedAt);
+  const versao = useQuery({ queryKey: ['plano-referencial-versao', empresaId, versaoId], enabled: versaoId !== null,
+    queryFn: async () => VersaoSchema.parse(await ler(`/empresas/${empresaId}/plano-referencial/versoes/${versaoId}`)) });
   const chaveRascunho = `${rascunho?.id ?? ''}:${rascunho?.revision ?? ''}`;
   const decisoesRemotas = useMemo(() => {
     const iniciais: Record<string, DecisaoRascunho> = {};
@@ -86,10 +133,11 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const salvarDecisoes = useMutation({
     mutationFn: () => ler(`/empresas/${empresaId}/plano-referencial/rascunhos/${rascunho?.id}/decisoes`, { method: 'PUT',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: rascunho?.revision,
-        decisions: Object.entries(decisoes).flatMap(([accountCode, item]) => item.kind === '' ? [] : [{ accountCode, centerCode: null,
+        decisions: [...(consulta.data?.draftDecisions.filter((item) => item.centerCode !== null) ?? []),
+          ...Object.entries(decisoes).flatMap(([accountCode, item]) => item.kind === '' ? [] : [{ accountCode, centerCode: null,
           kind: item.kind, referenceCode: item.kind === 'MAPPED' ? item.referenceCode || null : null,
-          reason: item.kind === 'NOT_APPLICABLE' ? item.reason || null : null }]) }) }),
-    onSuccess: async () => { toast.success('Decisões do rascunho salvas.'); await invalidar(); },
+          reason: item.kind === 'NOT_APPLICABLE' ? item.reason || null : null }])] }) }),
+    onSuccess: async () => { setEdicaoDecisoes(null); toast.success('Decisões do rascunho salvas.'); await invalidar(); },
     onError: () => toast.error('Não foi possível salvar. Atualize o rascunho e tente novamente.'),
   });
   const publicar = useMutation({
@@ -97,6 +145,14 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: rascunho?.revision }) }),
     onSuccess: async () => { toast.success('Versão referencial publicada.'); await invalidar(); },
     onError: () => toast.error('A publicação foi bloqueada. Revise cobertura e compatibilidade.'),
+  });
+  const descartar = useMutation({
+    mutationFn: () => ler(`/empresas/${empresaId}/plano-referencial/rascunhos/${rascunho?.id}/descarte`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: rascunho?.revision }),
+    }),
+    onSuccess: async () => { setEdicaoDecisoes(null); toast.success('Rascunho descartado.'); await invalidar(); },
+    onError: () => toast.error('Não foi possível descartar. Recarregue o rascunho.'),
   });
 
   return <section aria-labelledby="plano-referencial-titulo" className="grid gap-lg" data-testid="plano-referencial">
@@ -144,7 +200,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       {!somenteLeitura && rascunho === undefined ? <Button variante="primaria" onClick={() => criarRascunho.mutate()} disabled={criarRascunho.isPending}>Criar rascunho do exercício</Button> : null}
       {rascunho !== undefined ? <section aria-labelledby="decisoes-referenciais" className="grid gap-md">
         <div className="flex flex-wrap items-end justify-between gap-sm">
-          <div><h4 id="decisoes-referenciais" className="text-title-md">Mapeamento-base</h4><p className="text-body-sm text-muted-foreground">Rascunho · revisão {rascunho.revision}. Exceções por centro e CSV ainda não estão disponíveis.</p></div>
+          <div><h4 id="decisoes-referenciais" className="text-title-md">Mapeamento-base</h4><p className="text-body-sm text-muted-foreground">Rascunho · revisão {rascunho.revision}</p></div>
           <label className="grid gap-xs text-label-sm">Filtrar contas<input value={buscaConta} onChange={(event) => setBuscaConta(event.target.value)} className="h-10 rounded-md border border-input bg-background px-sm text-body-sm" /></label>
         </div>
         <div className="grid gap-sm tablet:grid-cols-3" aria-label="Cobertura do rascunho">
@@ -152,21 +208,44 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
           <div className="rounded-md border border-border bg-card p-md"><p className="text-label-sm text-muted-foreground">Decisões completas</p><p className="mt-xs text-title-md">{decisoesCompletas}</p></div>
           <div className="rounded-md border border-border bg-card p-md"><p className="text-label-sm text-muted-foreground">Pendentes</p><p className="mt-xs text-title-md">{pendentes}</p></div>
         </div>
-        <div className="overflow-x-auto rounded-md border border-border">
-          <table className="w-full min-w-[44rem] text-left text-body-sm"><thead className="bg-muted/40 text-label-sm"><tr><th className="p-sm">Conta da empresa</th><th className="p-sm">Natureza</th><th className="p-sm">Decisão</th><th className="p-sm">Conta referencial / justificativa</th></tr></thead>
-            <tbody>{contasFiltradas.map((account) => {
+        <div className="grid gap-sm" role="list" aria-label="Contas elegíveis">
+          {contasFiltradas.map((account) => {
               const current = decisoes[account.code] ?? { kind: '' as const, referenceCode: '', reason: '' };
               const natureza = naturezaReferencialDaClasse(account.accountClass);
               const refs = consulta.data?.referenceAccounts.filter((item) => item.sourceNature === natureza
                 && (item.validFrom === null || item.validFrom.slice(0, 4) <= calendarYear)
                 && (item.validTo === null || item.validTo.slice(0, 4) >= calendarYear)) ?? [];
-              return <tr key={account.id} className="border-t border-border align-top"><td className="p-sm"><span className="font-mono">{account.code}</span><br />{account.name}{!account.complete ? <span className="block text-destructive">Cadastro incompleto na F39</span> : null}</td>
-                <td className="p-sm"><select aria-label={`Decisão da conta ${account.code}`} value={current.kind} disabled={somenteLeitura || !account.complete} onChange={(event) => atualizarDecisao(account.code, { kind: event.target.value as DecisaoRascunho['kind'] })} className="h-10 rounded-md border border-input bg-background px-sm"><option value="">Pendente</option><option value="MAPPED">Mapeada</option><option value="NOT_APPLICABLE">Não aplicável</option></select></td>
-                <td className="p-sm">{current.kind === 'MAPPED' ? <select aria-label={`Referência da conta ${account.code}`} value={current.referenceCode} disabled={somenteLeitura} onChange={(event) => atualizarDecisao(account.code, { referenceCode: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-sm"><option value="">Selecione referência</option>{refs.map((item) => <option key={item.code} value={item.code}>{item.code} · {item.description}</option>)}</select> : current.kind === 'NOT_APPLICABLE' ? <input aria-label={`Justificativa da conta ${account.code}`} disabled={somenteLeitura} value={current.reason} onChange={(event) => atualizarDecisao(account.code, { reason: event.target.value })} placeholder="Justificativa obrigatória" className="h-10 w-full rounded-md border border-input bg-background px-sm" /> : <span className="text-muted-foreground">—</span>}</td></tr>;
-            })}</tbody>
-          </table>
+              return <article key={account.id} role="listitem" className="grid gap-sm rounded-md border border-border bg-card p-md tablet:grid-cols-[minmax(0,1fr)_12rem_minmax(0,1.2fr)]">
+                <div><p className="font-mono text-label-sm">{account.code}</p><h5 className="text-title-sm">{account.name}</h5>
+                  <p className="text-body-sm text-muted-foreground">Natureza oficial {natureza ?? 'sem correspondência'} · {account.accountClass ?? 'sem classe'}</p>
+                  {!account.complete ? <p className="text-body-sm text-destructive">Cadastro incompleto na F39</p> : null}
+                </div>
+                <Select rotulo={`Decisão da conta ${account.code}`} valor={current.kind || 'PENDING'}
+                  onValorChange={(value) => atualizarDecisao(account.code, {
+                    kind: value === 'PENDING' ? '' : value as DecisaoRascunho['kind'], referenceCode: '', reason: '',
+                  })} disabled={somenteLeitura || !account.complete}
+                  opcoes={[{ valor: 'PENDING', rotulo: 'Pendente' }, { valor: 'MAPPED', rotulo: 'Mapeada' },
+                    { valor: 'NOT_APPLICABLE', rotulo: 'Não aplicável' }]} />
+                <div>{current.kind === 'MAPPED' ? <ReferenciaPicker label={`Referência da conta ${account.code}`}
+                  value={current.referenceCode} options={refs} disabled={somenteLeitura}
+                  onChange={(value) => atualizarDecisao(account.code, { referenceCode: value })} />
+                  : current.kind === 'NOT_APPLICABLE' ? <label className="grid gap-xs text-label-md">Justificativa da conta {account.code}
+                    <input disabled={somenteLeitura} value={current.reason}
+                      onChange={(event) => atualizarDecisao(account.code, { reason: event.target.value })}
+                      placeholder="Justificativa obrigatória" className="h-10 w-full rounded-md border border-input bg-background px-sm text-body-sm" />
+                  </label> : <p className="text-body-sm text-muted-foreground">Selecione uma decisão.</p>}</div>
+              </article>;
+            })}
         </div>
-        {!somenteLeitura ? <div className="flex flex-wrap justify-end gap-sm"><Button variante="contorno" onClick={() => salvarDecisoes.mutate()} disabled={salvarDecisoes.isPending}>Salvar decisões</Button><Button variante="primaria" onClick={() => publicar.mutate()} disabled={publicar.isPending}>Validar e publicar</Button></div> : null}
+        {!somenteLeitura ? <div className="flex flex-wrap justify-end gap-sm">
+          <ConfirmacaoDeAcao gatilho={<Button variante="destrutiva">Descartar rascunho</Button>}
+            titulo="Descartar rascunho referencial?" descricao={`As decisões do exercício ${calendarYear} deixarão de ser editáveis. O histórico de auditoria será preservado.`}
+            rotuloDeConfirmacao="Descartar rascunho" destrutivo aoConfirmar={() => descartar.mutateAsync()} />
+          <Button variante="contorno" onClick={() => salvarDecisoes.mutate()} disabled={salvarDecisoes.isPending}>Salvar decisões</Button>
+          <ConfirmacaoDeAcao gatilho={<Button variante="primaria" disabled={publicar.isPending || pendentes > 0}>Validar e publicar</Button>}
+            titulo="Publicar plano referencial?" descricao={`A versão do exercício ${calendarYear} será imutável e substituirá a versão publicada anterior.`}
+            rotuloDeConfirmacao="Publicar versão" aoConfirmar={() => publicar.mutateAsync()} />
+        </div> : null}
       </section> : null}
     </> : null}
 
@@ -174,9 +253,29 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
     {consulta.data !== undefined && consulta.data.mappings.length > 0 ? <section aria-labelledby="plano-referencial-historico" className="grid gap-sm">
       <h4 id="plano-referencial-historico" className="text-title-md">Rascunhos e versões</h4>
       <ul className="grid gap-sm">{consulta.data.mappings.map((mapping) => <li key={mapping.id} className="flex flex-wrap items-center justify-between gap-sm rounded-md border border-border p-md">
-        <span className="text-body-sm">{mapping.status === 'DRAFT' ? 'Rascunho' : `Versão ${mapping.version ?? '—'}`} · {mapping.status}</span>
+        <span className="text-body-sm">{mapping.discardedAt ? 'Rascunho descartado' : mapping.status === 'DRAFT' ? 'Rascunho' : `Versão ${mapping.version ?? '—'}`} · {mapping.status}</span>
         <span className="font-mono text-label-sm text-muted-foreground">{mapping.canonicalSha256 === null ? `revisão ${mapping.revision}` : formatarHash(mapping.canonicalSha256)}</span>
+        <Button variante="contorno" onClick={() => setVersaoId(mapping.id)}>Consultar detalhes</Button>
       </li>)}</ul>
+    </section> : null}
+    {versaoId !== null ? <section className="grid gap-sm rounded-lg border border-border bg-card p-lg" aria-label="Detalhes da versão">
+      <div className="flex items-center justify-between gap-sm"><h4 className="text-title-md">Detalhes da versão</h4>
+        <Button variante="contorno" onClick={() => setVersaoId(null)}>Fechar detalhes</Button></div>
+      {versao.isPending ? <p role="status">Carregando versão…</p> : null}
+      {versao.isError ? <p role="alert">Não foi possível carregar a versão. Tente novamente.</p> : null}
+      {versao.data ? <>
+        <p className="text-body-sm">{versao.data.mapping.sourceDocument} · revisão {versao.data.mapping.packageRevision}</p>
+        <a href={versao.data.mapping.sourceUrl} target="_blank" rel="noreferrer" className="w-fit text-label-md text-primary underline">Origem oficial</a>
+        <dl className="grid gap-xs text-body-sm"><div><dt>Hash do arquivo</dt><dd className="break-all font-mono">{versao.data.mapping.packageSha256}</dd></div>
+          <div><dt>Hash canônico do pacote</dt><dd className="break-all font-mono">{versao.data.mapping.packageCanonicalSha256}</dd></div>
+          <div><dt>Hash da versão</dt><dd className="break-all font-mono">{versao.data.mapping.canonicalSha256 ?? 'Rascunho sem hash'}</dd></div></dl>
+        <h5 className="text-title-sm">Decisões registradas</h5>
+        <ul className="grid gap-xs">{versao.data.decisions.map((item) => <li key={`${item.accountCode}/${item.centerCode ?? ''}`} className="rounded-md bg-muted p-sm text-body-sm">
+          <span className="font-mono">{item.accountCode}</span>{item.centerCode ? ` · centro ${item.centerCode}` : ' · base'}
+          {' → '}{item.kind === 'MAPPED' ? item.referenceCode : `Não aplicável: ${item.reason}`}</li>)}</ul>
+        <h5 className="text-title-sm">Auditoria</h5>
+        <ul className="grid gap-xs text-body-sm">{versao.data.events.map((item, index) => <li key={`${item.occurredAt}/${index}`}>{item.action} · {item.result} · {item.occurredAt}</li>)}</ul>
+      </> : null}
     </section> : null}
     {pacotesHistoricos.length > 0 ? <details className="rounded-md border border-border p-md">
       <summary className="cursor-pointer text-label-md">Pacotes históricos ou indisponíveis</summary>

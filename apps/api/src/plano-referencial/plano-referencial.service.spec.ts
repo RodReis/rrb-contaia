@@ -11,6 +11,28 @@ import { comContextoHumano } from '@contaia/db';
 import { PlanoReferencialService } from './plano-referencial.service';
 
 describe('PlanoReferencialService', () => {
+  it('consulta versão histórica com decisões, centros fotografados e auditoria', async () => {
+    mocks.query
+      .mockResolvedValueOnce({ rows: [{ id: 'mapping-1', status: 'SUPERSEDED', packageId: 'pkg-2025', version: 1 }] })
+      .mockResolvedValueOnce({ rows: [{ accountCode: '1.01', centerCode: 'NORTE', kind: 'MAPPED', referenceCode: '1.01.01' }] })
+      .mockResolvedValueOnce({ rows: [{ action: 'PUBLISHED', result: 'SUCESSO' }] });
+    const service = new PlanoReferencialService({ instancia: {} } as never);
+    const result = await service.consultarVersao({ tenantId: 'tenant-1', usuarioId: 'user-1' }, 'company-1', 'mapping-1');
+    expect(result).toMatchObject({ mapping: { status: 'SUPERSEDED', version: 1 },
+      decisions: [{ centerCode: 'NORTE' }], events: [{ action: 'PUBLISHED' }] });
+    expect(mocks.query.mock.calls[0]?.[1]).toEqual(['mapping-1', 'company-1']);
+    expect(mocks.query.mock.calls[1]?.[0]).toContain('company_reference_mapping_center_snapshot');
+  });
+
+  it('descarta rascunho com revisão esperada e mantém evento auditável', async () => {
+    mocks.query.mockResolvedValueOnce({ rows: [{ revision: 3, status: 'DRAFT', discardedAt: null }] })
+      .mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    const service = new PlanoReferencialService({ instancia: {} } as never);
+    await expect(service.descartar({ tenantId: 'tenant-1', usuarioId: 'user-1' }, 'company-1', 'mapping-1', 3, 'corr-1'))
+      .resolves.toEqual({ mappingId: 'mapping-1', revision: 4, discarded: true });
+    expect(mocks.query.mock.calls[1]?.[0]).toContain('discarded_at=now()');
+    expect(mocks.query.mock.calls[2]?.[0]).toContain('DRAFT_DISCARDED');
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(comContextoHumano).mockImplementation(async (_pool, _contexto, executar) => executar({ query: mocks.query } as never));
@@ -48,7 +70,7 @@ describe('PlanoReferencialService', () => {
 
   it('atualiza decisões do rascunho com revisão otimista e trilha append-only', async () => {
     mocks.query
-      .mockResolvedValueOnce({ rows: [{ id: 'mapping-1', packageId: 'pkg-2025', revision: 2, status: 'DRAFT' }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'mapping-1', packageId: 'pkg-2025', revision: 2, status: 'DRAFT', discardedAt: null }] })
       .mockResolvedValueOnce({ rows: [{ id: 'account-1', code: '1.1', accountClass: 'ASSET', eligible: true, complete: true }] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ code: '1.01', sourceNature: '1', status: 'ACTIVE' }] })
@@ -67,7 +89,7 @@ describe('PlanoReferencialService', () => {
 
   it('não altera decisões quando a natureza referencial diverge', async () => {
     mocks.query
-      .mockResolvedValueOnce({ rows: [{ id: 'mapping-1', packageId: 'pkg-2025', revision: 0, status: 'DRAFT' }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'mapping-1', packageId: 'pkg-2025', revision: 0, status: 'DRAFT', discardedAt: null }] })
       .mockResolvedValueOnce({ rows: [{ id: 'account-1', code: '1.1', accountClass: 'ASSET', eligible: true, complete: true }] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ code: '2.01', sourceNature: '2', status: 'ACTIVE' }] });
@@ -81,7 +103,7 @@ describe('PlanoReferencialService', () => {
   it('bloqueia publicação quando o pacote perdeu cobertura do exercício', async () => {
     mocks.query
       .mockResolvedValueOnce({ rows: [{ id: 'mapping-1', packageId: 'pkg-2025', packageSha256: 'a'.repeat(64), calendarYear: 2026,
-        taxRegime: 'LUCRO_PRESUMIDO', specialSituation: null, revision: 1, status: 'DRAFT' }] })
+        taxRegime: 'LUCRO_PRESUMIDO', specialSituation: null, revision: 1, status: 'DRAFT', discardedAt: null }] })
       .mockResolvedValueOnce({ rows: [{ id: 'pkg-2025', status: 'AVAILABLE', coveredCalendarYears: [2025], coveredSpecialSituations: [], canonicalSha256: 'a'.repeat(64) }] });
     const service = new PlanoReferencialService({ instancia: {} } as never);
     await expect(service.publicar({ tenantId: 'tenant-1', usuarioId: 'user-1' }, 'company-1', 'mapping-1', 1, 'corr-1'))
@@ -92,7 +114,7 @@ describe('PlanoReferencialService', () => {
   it('publica com cobertura integral, hash canônico e versão monotônica', async () => {
     mocks.query
       .mockResolvedValueOnce({ rows: [{ id: 'mapping-1', packageId: 'pkg-2025', packageSha256: 'a'.repeat(64), calendarYear: 2025,
-        taxRegime: 'LUCRO_PRESUMIDO', specialSituation: null, revision: 1, status: 'DRAFT' }] })
+        taxRegime: 'LUCRO_PRESUMIDO', specialSituation: null, revision: 1, status: 'DRAFT', discardedAt: null }] })
       .mockResolvedValueOnce({ rows: [{ id: 'pkg-2025', authority: 'RFB', sourceDocument: 'ECF leiaute 12', sourceUrl: 'https://example.test',
         layout: '12', revision: '2026-09-07', coveredCalendarYears: [2025], coveredSpecialSituations: [], downloadedAt: new Date(),
         sourceSha256: 'b'.repeat(64), canonicalSha256: 'a'.repeat(64), status: 'AVAILABLE' }] })

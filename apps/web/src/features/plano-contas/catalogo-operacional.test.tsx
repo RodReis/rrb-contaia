@@ -88,8 +88,10 @@ describe('catálogo contábil operacional', () => {
     });
     envolver(<CatalogoOperacional empresaId="empresa-1" somenteLeitura={false} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Plano referencial' }));
-    fireEvent.change(await screen.findByRole('combobox', { name: 'Decisão da conta 1.01' }), { target: { value: 'MAPPED' } });
-    fireEvent.change(await screen.findByRole('combobox', { name: 'Referência da conta 1.01' }), { target: { value: '1.01' } });
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Decisão da conta 1.01' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Mapeada' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Referência da conta 1.01' }));
+    fireEvent.click(await screen.findByRole('button', { name: /1\.01 · Caixa/u }));
     fireEvent.click(screen.getByRole('button', { name: 'Salvar decisões' }));
     await waitFor(() => expect(ler).toHaveBeenCalledWith('/empresas/empresa-1/plano-referencial/rascunhos/mapping-1/decisoes',
       expect.objectContaining({ method: 'PUT', body: expect.stringContaining('"expectedRevision":2') })));

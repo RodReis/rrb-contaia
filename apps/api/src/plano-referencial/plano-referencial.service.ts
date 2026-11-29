@@ -45,7 +45,8 @@ export class PlanoReferencialService {
       if (companies[0] === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.EMPRESA_NAO_ENCONTRADA, 'Empresa não encontrada.');
       const { rows: mappings } = await cliente.query(`select id,calendar_year as "calendarYear",tax_regime as "taxRegime",
         special_situation as "specialSituation",package_id as "packageId",applicability,status,version,revision,
-        canonical_sha256 as "canonicalSha256",created_at as "createdAt",published_at as "publishedAt"
+        canonical_sha256 as "canonicalSha256",created_at as "createdAt",published_at as "publishedAt",
+        discarded_at as "discardedAt"
         from app.company_reference_mapping where company_id=$1 and calendar_year=$2 and tax_regime=$3
           and special_situation is not distinct from $4 order by version desc nulls first,created_at desc`,
       [empresaId, calendarYear, taxRegime, specialSituation]);
@@ -59,7 +60,8 @@ export class PlanoReferencialService {
         from app.list_reference_accounting_accounts($1) where status='ACTIVE' and account_type='A'
           and (valid_from is null or valid_from<=make_date($2,12,31))
           and (valid_to is null or valid_to>=make_date($2,1,1)) order by code`, [selectedPackageId, calendarYear])).rows;
-      const draft = mappings.find((item: { status: string }) => item.status === 'DRAFT') as { id: string } | undefined;
+      const draft = mappings.find((item: { status: string; discardedAt: Date | null }) =>
+        item.status === 'DRAFT' && item.discardedAt === null) as { id: string } | undefined;
       const decisions = draft === undefined ? [] : (await cliente.query(`select a.codigo as "accountCode",c.codigo as "centerCode",e.kind,
         e.reference_code as "referenceCode",e.reason from app.company_reference_mapping_entry e
         join app.conta_contabil a on a.id=e.account_id left join app.centro_custo c on c.id=e.center_id
@@ -78,6 +80,53 @@ export class PlanoReferencialService {
           downloadedAt, sourceSha256, canonicalSha256, status,
         })),
       };
+    });
+  }
+
+  consultarVersao(ator: Ator, companyId: string, mappingId: string) {
+    return this.contexto(ator, async (cliente) => {
+      const { rows: mappings } = await cliente.query(`select m.id,m.calendar_year as "calendarYear",
+        m.tax_regime as "taxRegime",m.special_situation as "specialSituation",m.package_id as "packageId",
+        m.package_sha256 as "packageSha256",m.applicability,m.status,m.version,m.revision,
+        m.canonical_sha256 as "canonicalSha256",m.created_at as "createdAt",m.published_at as "publishedAt",
+        m.discarded_at as "discardedAt",
+        p.authority,p.source_document as "sourceDocument",p.source_url as "sourceUrl",
+        p.layout,p.revision as "packageRevision",p.canonical_sha256 as "packageCanonicalSha256"
+        from app.company_reference_mapping m join app.list_reference_accounting_packages() p on p.id=m.package_id
+        where m.id=$1 and m.company_id=$2`, [mappingId, companyId]);
+      const mapping = mappings[0];
+      if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Versão referencial não encontrada.');
+      const { rows: decisions } = await cliente.query(`select a.codigo as "accountCode",
+        coalesce(s.center_code,c.codigo) as "centerCode",e.kind,e.reference_code as "referenceCode",
+        e.reason,e.author_id as "authorId",e.reviewed_by as "reviewedBy"
+        from app.company_reference_mapping_entry e
+        join app.conta_contabil a on a.id=e.account_id
+        left join app.centro_custo c on c.id=e.center_id
+        left join app.company_reference_mapping_center_snapshot s on s.mapping_id=e.mapping_id and s.center_id=e.center_id
+        where e.mapping_id=$1 and e.active order by a.codigo,coalesce(s.center_code,c.codigo) nulls first`, [mappingId]);
+      const { rows: events } = await cliente.query(`select action,result,details,correlation_id as "correlationId",
+        occurred_at as "occurredAt" from app.company_reference_mapping_event where mapping_id=$1
+        order by occurred_at,id`, [mappingId]);
+      return { mapping, decisions, events };
+    });
+  }
+
+  descartar(ator: Ator, companyId: string, mappingId: string, expectedRevision: number, correlationId: string) {
+    return this.contexto(ator, async (cliente) => {
+      const { rows } = await cliente.query<{ revision: number; status: string; discardedAt: Date | null }>(
+        `select revision,status,discarded_at as "discardedAt" from app.company_reference_mapping
+         where id=$1 and company_id=$2 for update`, [mappingId, companyId]);
+      const mapping = rows[0];
+      if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Rascunho referencial não encontrado.');
+      if (mapping.status !== 'DRAFT' || mapping.discardedAt !== null || mapping.revision !== expectedRevision) {
+        throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_VERSION_CONFLICT, 'O rascunho mudou; atualize antes de descartá-lo.');
+      }
+      await cliente.query(`update app.company_reference_mapping set discarded_at=now(),revision=revision+1 where id=$1`, [mappingId]);
+      await cliente.query(`insert into app.company_reference_mapping_event
+        (tenant_id,company_id,mapping_id,actor_id,action,result,details,correlation_id)
+        values($1,$2,$3,$4,'DRAFT_DISCARDED','SUCESSO',$5::jsonb,$6)`,
+      [ator.tenantId, companyId, mappingId, ator.usuarioId, JSON.stringify({ revision: expectedRevision + 1 }), correlationId]);
+      return { mappingId, revision: expectedRevision + 1, discarded: true };
     });
   }
 
@@ -121,12 +170,12 @@ export class PlanoReferencialService {
   atualizarDecisoes(ator: Ator, companyId: string, mappingId: string, expectedRevision: number,
     entradas: readonly DecisaoEntrada[], correlationId: string) {
     return this.contexto(ator, async (cliente) => {
-      const { rows: mappings } = await cliente.query<{ id: string; packageId: string; revision: number; status: string }>(
-        `select id,package_id as "packageId",revision,status from app.company_reference_mapping
+      const { rows: mappings } = await cliente.query<{ id: string; packageId: string; revision: number; status: string; discardedAt: Date | null }>(
+        `select id,package_id as "packageId",revision,status,discarded_at as "discardedAt" from app.company_reference_mapping
          where id=$1 and company_id=$2 for update`, [mappingId, companyId]);
       const mapping = mappings[0];
       if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Rascunho referencial não encontrado.');
-      if (mapping.status !== 'DRAFT' || mapping.revision !== expectedRevision) {
+      if (mapping.status !== 'DRAFT' || mapping.discardedAt !== null || mapping.revision !== expectedRevision) {
         throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_VERSION_CONFLICT, 'O rascunho mudou; atualize antes de salvar.');
       }
       const { rows: accounts } = await cliente.query<{ id: string; code: string; accountClass: string | null; eligible: boolean; complete: boolean }>(
@@ -191,13 +240,13 @@ export class PlanoReferencialService {
 
   publicar(ator: Ator, companyId: string, mappingId: string, expectedRevision: number, correlationId: string) {
     return this.contexto(ator, async (cliente) => {
-      const { rows: mappings } = await cliente.query<{ id: string; packageId: string; packageSha256: string; calendarYear: number; taxRegime: RegimeReferencial; specialSituation: string | null; revision: number; status: string }>(
+      const { rows: mappings } = await cliente.query<{ id: string; packageId: string; packageSha256: string; calendarYear: number; taxRegime: RegimeReferencial; specialSituation: string | null; revision: number; status: string; discardedAt: Date | null }>(
         `select id,package_id as "packageId",package_sha256 as "packageSha256",calendar_year as "calendarYear",tax_regime as "taxRegime",
-         special_situation as "specialSituation",revision,status
+         special_situation as "specialSituation",revision,status,discarded_at as "discardedAt"
          from app.company_reference_mapping where id=$1 and company_id=$2 for update`, [mappingId, companyId]);
       const mapping = mappings[0];
       if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Rascunho referencial não encontrado.');
-      if (mapping.status !== 'DRAFT' || mapping.revision !== expectedRevision) {
+      if (mapping.status !== 'DRAFT' || mapping.discardedAt !== null || mapping.revision !== expectedRevision) {
         throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_VERSION_CONFLICT, 'O rascunho mudou; atualize antes de publicar.');
       }
       const packages = await this.pacotes(cliente);
