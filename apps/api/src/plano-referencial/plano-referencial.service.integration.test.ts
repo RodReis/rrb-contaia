@@ -42,6 +42,12 @@ describe('F47 CSV no PostgreSQL real', () => {
     const actor = { tenantId, usuarioId: userId };
     const draft = await service.criarRascunho(actor, companyId,
       { calendarYear: 2025, taxRegime: 'LUCRO_PRESUMIDO', specialSituation: null, packageId }, 'f47-csv-draft');
+    await expect(service.publicar(actor, companyId, draft.mappingId, draft.revision, 'f47-publish-incomplete'))
+      .rejects.toMatchObject({ codigo: 'REFERENCE_MAPPING_INCOMPLETE' });
+    const denied = await admin.query<{ action: string; result: string; correlationId: string }>(
+      `select action,result,correlation_id as "correlationId" from app.company_reference_mapping_event
+        where mapping_id=$1 and action='PUBLISH_DENIED'`, [draft.mappingId]);
+    expect(denied.rows).toEqual([{ action: 'PUBLISH_DENIED', result: 'RECUSADO', correlationId: 'f47-publish-incomplete' }]);
     const csv = Buffer.from('codigo_conta;codigo_centro_custo;decisao;codigo_referencial;justificativa\n'
       + '1.1;;MAPPED;1.01.01.01.01;\n1.1;NORTE;MAPPED;1.01.01.01.02;\n');
     const preview = await service.previsualizarCsv(actor, companyId, draft.mappingId, draft.revision, csv, 'f47-csv-preview');
@@ -66,6 +72,13 @@ describe('F47 CSV no PostgreSQL real', () => {
       duplicate, 'f47-csv-duplicate');
     expect(rejected).toMatchObject({ status: 'REJECTED', errors: [
       { line: 3, code: 'REFERENCE_MAPPING_DUPLICATE_PAIR' },
+    ] });
+    const invalidReference = Buffer.from('codigo_conta;codigo_centro_custo;decisao;codigo_referencial;justificativa\n'
+      + '1.1;;MAPPED;9.99;\n');
+    const invalidPreview = await service.previsualizarCsv(actor, companyId, draft.mappingId, applied.revision,
+      invalidReference, 'f47-csv-invalid-reference');
+    expect(invalidPreview).toMatchObject({ status: 'REJECTED', errors: [
+      { line: 2, code: 'REFERENCE_ACCOUNT_NOT_FOUND' },
     ] });
     await expect(service.confirmarCsv(actor, companyId, draft.mappingId, rejected.previewId,
       rejected.fileHash, applied.revision, 'f47-csv-rejected-confirm'))

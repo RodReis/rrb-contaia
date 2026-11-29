@@ -41,7 +41,7 @@ describe('PlanoReferencialService', () => {
   it('prévia CSV válida informa cobertura e não altera decisões do rascunho', async () => {
     mocks.query.mockImplementation(async (sql: string) => {
       if (/from app\.company_reference_mapping\s+where id=\$1 and company_id=\$2 for update/u.test(sql)) {
-        return { rows: [{ packageId: 'pkg-2025', revision: 2, status: 'DRAFT', discardedAt: null }] };
+        return { rows: [{ packageId: 'pkg-2025', calendarYear: 2025, revision: 2, status: 'DRAFT', discardedAt: null }] };
       }
       if (sql.includes('from app.company_reference_mapping_entry e')) return { rows: [] };
       if (sql.includes('select id,codigo,classe_contabil')) return { rows: [{ id: 'account-1', codigo: '1.1', classe_contabil: 'ASSET', politica_centro_custo: 'FORBIDDEN', tipo: 'analitica', arquivada: false }] };
@@ -50,7 +50,13 @@ describe('PlanoReferencialService', () => {
       if (sql.includes('from app.list_reference_accounting_packages()')) return { rows: [{ id: 'pkg-2025', status: 'AVAILABLE', canonicalSha256: 'a'.repeat(64) }] };
       if (sql.includes('select id,codigo as code,classe_contabil')) return { rows: [{ id: 'account-1', code: '1.1', accountClass: 'ASSET', eligible: true, complete: true }] };
       if (sql.includes('select id,codigo as code,(tipo=')) return { rows: [] };
+      if (sql.includes('select codigo as code,classe_contabil')) return { rows: [{ code: '1.1', accountClass: 'ASSET', eligible: true, complete: true }] };
+      if (sql.includes('select codigo as code,(tipo=')) return { rows: [] };
+      if (sql.includes('classe_contabil as "accountClass"')) return { rows: [{ id: 'account-1', code: '1.1', active: true, analytical: true, complete: true, accountClass: 'ASSET' }] };
+      if (sql.includes('from app.centro_custo where empresa_id=$1')) return { rows: [] };
+      if (sql.includes('select package_id as "packageId",code,')) return { rows: [{ packageId: 'pkg-2025', code: '1.01', active: true, sourceNature: '1' }] };
       if (sql.includes('cross join app.company_reference_mapping')) return { rows: [{ code: '1.01', sourceNature: '1', accountType: 'A', status: 'ACTIVE', valid: true }] };
+      if (sql.includes('from app.list_reference_accounting_accounts($1)')) return { rows: [{ code: '1.01', sourceNature: '1', active: true }] };
       if (sql.includes('select codigo as code from app.conta_contabil')) return { rows: [{ code: '1.1' }] };
       if (sql.includes('insert into app.company_reference_mapping_import')) return { rows: [{ id: 'preview-1' }] };
       return { rows: [] };

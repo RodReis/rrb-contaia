@@ -36,6 +36,8 @@ const ESPERADO = [
   'contabil.estrutura_contabil.manter_centros_custo',
   'contabil.estrutura_contabil.arquivar',
   'contabil.estrutura_contabil.reativar',
+  'contabil.plano_referencial.consultar',
+  'contabil.plano_referencial.manter',
   'contabil.lancamentos.consultar',
   'contabil.lancamentos.preparar_rascunho',
   'contabil.lancamentos.efetivar',

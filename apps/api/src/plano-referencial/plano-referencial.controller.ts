@@ -16,7 +16,7 @@ export class PlanoReferencialController {
   constructor(private readonly plano: PlanoReferencialService) {}
 
   @Get()
-  @ExigePermissao('contabil.estrutura_contabil.consultar')
+  @ExigePermissao('contabil.plano_referencial.consultar')
   consultar(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string, @Query() query: unknown) {
     const filtro = analisar(consultaPlanoReferencialSchema, query);
     return this.plano.consultar({ tenantId: tenantDa(req), usuarioId: autorDa(req).usuarioId }, empresaId,
@@ -24,14 +24,14 @@ export class PlanoReferencialController {
   }
 
   @Get('versoes/:mappingId')
-  @ExigePermissao('contabil.estrutura_contabil.consultar')
+  @ExigePermissao('contabil.plano_referencial.consultar')
   consultarVersao(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
     @Param('mappingId') mappingId: string) {
     return this.plano.consultarVersao({ tenantId: tenantDa(req), usuarioId: autorDa(req).usuarioId }, empresaId, mappingId);
   }
 
   @Post('rascunhos')
-  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  @ExigePermissao('contabil.plano_referencial.manter')
   criarRascunho(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string, @Body() body: unknown) {
     const dados = analisar(criarRascunhoReferencialSchema, body);
     return this.plano.criarRascunho({ tenantId: tenantDa(req), usuarioId: autorDa(req).usuarioId }, empresaId,
@@ -39,7 +39,7 @@ export class PlanoReferencialController {
   }
 
   @Put('rascunhos/:mappingId/decisoes')
-  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  @ExigePermissao('contabil.plano_referencial.manter')
   atualizarDecisoes(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
     @Param('mappingId') mappingId: string, @Body() body: unknown) {
     const dados = analisar(atualizarDecisoesReferencialSchema, body);
@@ -48,7 +48,7 @@ export class PlanoReferencialController {
   }
 
   @Post('rascunhos/:mappingId/csv/previsualizacao')
-  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  @ExigePermissao('contabil.plano_referencial.manter')
   @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: 10 * 1024 * 1024, files: 1 } }))
   previsualizarCsv(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
     @Param('mappingId') mappingId: string, @Body() body: unknown, @UploadedFile() file?: { buffer: Buffer }) {
@@ -59,7 +59,7 @@ export class PlanoReferencialController {
   }
 
   @Post('rascunhos/:mappingId/csv/confirmacao')
-  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  @ExigePermissao('contabil.plano_referencial.manter')
   confirmarCsv(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
     @Param('mappingId') mappingId: string, @Body() body: unknown) {
     const dados = analisar(confirmarCsvReferencialSchema, body);
@@ -68,7 +68,7 @@ export class PlanoReferencialController {
   }
 
   @Post('rascunhos/:mappingId/validacao')
-  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  @ExigePermissao('contabil.plano_referencial.manter')
   validar(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
     @Param('mappingId') mappingId: string, @Body() body: unknown) {
     const dados = analisar(publicarReferencialSchema, body);
@@ -77,7 +77,7 @@ export class PlanoReferencialController {
   }
 
   @Post('rascunhos/:mappingId/descarte')
-  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  @ExigePermissao('contabil.plano_referencial.manter')
   descartar(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
     @Param('mappingId') mappingId: string, @Body() body: unknown) {
     const dados = analisar(publicarReferencialSchema, body);
@@ -86,7 +86,7 @@ export class PlanoReferencialController {
   }
 
   @Post('rascunhos/:mappingId/publicacao')
-  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  @ExigePermissao('contabil.plano_referencial.manter')
   publicar(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
     @Param('mappingId') mappingId: string, @Body() body: unknown) {
     const dados = analisar(publicarReferencialSchema, body);

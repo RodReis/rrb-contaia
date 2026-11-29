@@ -290,8 +290,8 @@ export class PlanoReferencialService {
   previsualizarCsv(ator: Ator, companyId: string, mappingId: string, expectedRevision: number,
     bytes: Uint8Array, correlationId: string) {
     return this.contexto(ator, async (cliente) => {
-      const mapping = (await cliente.query<{ packageId: string; revision: number; status: string; discardedAt: Date | null }>(
-        `select package_id as "packageId",revision,status,discarded_at as "discardedAt"
+      const mapping = (await cliente.query<{ packageId: string; calendarYear: number; revision: number; status: string; discardedAt: Date | null }>(
+        `select package_id as "packageId",calendar_year as "calendarYear",revision,status,discarded_at as "discardedAt"
          from app.company_reference_mapping where id=$1 and company_id=$2 for update`, [mappingId, companyId])).rows[0];
       if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Rascunho não encontrado.');
       if (mapping.status !== 'DRAFT' || mapping.discardedAt !== null || mapping.revision !== expectedRevision) {
@@ -300,6 +300,7 @@ export class PlanoReferencialService {
       const fileHash = createHash('sha256').update(bytes).digest('hex');
       const errors: ErroCsv[] = [];
       const rows: DecisaoEntrada[] = [];
+      const parsed: { line: number; item: DecisaoEntrada }[] = [];
       let lineCount = 0;
       try {
         const csv = lerCsv(bytes);
@@ -321,7 +322,11 @@ export class PlanoReferencialService {
               errors.push({ line: row.numeroDaLinha, code: 'REFERENCE_MAPPING_DUPLICATE_PAIR', message: 'Conta e centro duplicados no arquivo.' });
             } else {
               seen.add(pair);
-              rows.push({ accountCode, centerCode, kind, referenceCode: referenceText || null, reason: reasonText || null });
+              const item: DecisaoEntrada = { accountCode, centerCode,
+                kind: kind === 'MAPPED' ? 'MAPPED' : 'NOT_APPLICABLE',
+                referenceCode: referenceText || null, reason: reasonText || null };
+              rows.push(item);
+              parsed.push({ line: row.numeroDaLinha, item });
             }
           }
         }
@@ -332,6 +337,41 @@ export class PlanoReferencialService {
       const current = await this.estadoCsv(cliente, companyId, mappingId);
       const merged = this.combinarCsv(current, rows);
       const fingerprint = await this.fingerprintCsv(cliente, companyId, mapping.packageId);
+      if (parsed.length > 0) {
+        const { rows: accounts } = await cliente.query<{ code: string; accountClass: string | null; eligible: boolean; complete: boolean }>(
+          `select codigo as code,classe_contabil as "accountClass",
+            (tipo='analitica' and not arquivada) as eligible,
+            (classe_contabil is not null and politica_centro_custo is not null) as complete
+            from app.conta_contabil where empresa_id=$1`, [companyId]);
+        const { rows: centers } = await cliente.query<{ code: string; eligible: boolean }>(
+          `select codigo as code,(tipo='analitica' and not arquivada) as eligible
+            from app.centro_custo where empresa_id=$1`, [companyId]);
+        const { rows: references } = await cliente.query<{ code: string; sourceNature: string; active: boolean }>(
+          `select code,source_nature as "sourceNature",
+            (status='ACTIVE' and account_type='A' and (valid_from is null or valid_from<=make_date($2,12,31))
+              and (valid_to is null or valid_to>=make_date($2,1,1))) as active
+            from app.list_reference_accounting_accounts($1)`, [mapping.packageId, mapping.calendarYear]);
+        const accountByCode = new Map(accounts.map((item) => [item.code, item]));
+        const centerByCode = new Map(centers.map((item) => [item.code, item]));
+        const referenceByCode = new Map(references.map((item) => [item.code, item]));
+        for (const { line, item } of parsed) {
+          const account = accountByCode.get(item.accountCode);
+          if (account?.eligible !== true || !account.complete) errors.push({ line,
+            code: account?.eligible === true ? 'REFERENCE_MAPPING_ACCOUNT_INCOMPLETE' : 'REFERENCE_MAPPING_ACCOUNT_INELIGIBLE',
+            message: `Conta ${item.accountCode} inexistente, arquivada, sintética ou incompleta.` });
+          if (item.centerCode !== null && centerByCode.get(item.centerCode)?.eligible !== true) errors.push({ line,
+            code: 'REFERENCE_MAPPING_COST_CENTER_INELIGIBLE', message: `Centro ${item.centerCode} inexistente, arquivado ou sintético.` });
+          if (item.kind === 'MAPPED') {
+            const reference = referenceByCode.get(item.referenceCode ?? '');
+            if (reference?.active !== true) errors.push({ line, code: 'REFERENCE_ACCOUNT_NOT_FOUND',
+              message: `Referência ${item.referenceCode ?? ''} inexistente, inativa ou fora da vigência.` });
+            else if (account !== undefined && naturezaReferencialDaClasse(account.accountClass) !== reference.sourceNature) {
+              errors.push({ line, code: 'REFERENCE_ACCOUNT_NATURE_MISMATCH',
+                message: `Natureza da conta ${item.accountCode} incompatível com a referência ${item.referenceCode ?? ''}.` });
+            }
+          }
+        }
+      }
       if (errors.length === 0) {
         try {
           await this.atualizarDecisoesDentro(cliente, ator, companyId, mappingId, expectedRevision,
@@ -529,6 +569,23 @@ export class PlanoReferencialService {
         values($1,$2,$3,$4,'PUBLISHED','SUCESSO',$5::jsonb,$6)`,
       [ator.tenantId, companyId, mappingId, ator.usuarioId, JSON.stringify({ version, canonicalSha256, packageSha256: mapping.packageSha256 }), correlationId]);
       return { mappingId, version, revision: expectedRevision + 1, status: 'PUBLISHED' as const, canonicalSha256 };
+    }).catch(async (cause: unknown) => {
+      if (cause instanceof ErroDeDominio) {
+        try {
+          await this.contexto(ator, async (cliente) => {
+            await cliente.query(`insert into app.company_reference_mapping_event
+              (tenant_id,company_id,mapping_id,actor_id,action,result,details,correlation_id)
+              select m.tenant_id,m.company_id,m.id,$3,'PUBLISH_DENIED','RECUSADO',
+                jsonb_build_object('code',$4::text,'revision',$5::integer,'calendarYear',m.calendar_year,
+                  'packageId',m.package_id),$6
+              from app.company_reference_mapping m where m.id=$1 and m.company_id=$2`,
+            [mappingId, companyId, ator.usuarioId, cause.codigo, expectedRevision, correlationId]);
+          });
+        } catch {
+          // A negação original prevalece mesmo se a trilha não estiver disponível.
+        }
+      }
+      throw cause;
     });
   }
 }

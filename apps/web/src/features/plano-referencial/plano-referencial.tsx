@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { z } from 'zod';
 import { toast } from 'sonner';
 import { naturezaReferencialDaClasse } from '@contaia/domain';
@@ -120,9 +120,32 @@ const CentroPicker = ({ label, centers, disabled, onSelect }: {
 };
 
 const formatarHash = (hash: string): string => `${hash.slice(0, 12)}…${hash.slice(-8)}`;
+const rotuloStatus = (status: string): string => ({ DRAFT: 'Rascunho', PUBLISHED: 'Publicada',
+  SUPERSEDED: 'Substituída', AVAILABLE: 'Disponível', REVOKED: 'Revogado',
+  UNAVAILABLE: 'Indisponível' })[status] ?? status;
+const rotuloEvento = (action: string): string => ({ DRAFT_CREATED: 'Rascunho criado',
+  DRAFT_DECISIONS_UPDATED: 'Decisões atualizadas', DRAFT_DISCARDED: 'Rascunho descartado',
+  CSV_PREVIEWED: 'CSV analisado', CSV_APPLIED: 'CSV aplicado', VALIDATED: 'Cobertura validada',
+  PUBLISHED: 'Versão publicada', PUBLISH_DENIED: 'Publicação recusada' })[action] ?? action;
+const rotuloErro = (code: string): string => ({
+  REFERENCE_MAPPING_INCOMPLETE: 'Falta decisão-base para a conta.',
+  REFERENCE_MAPPING_ACCOUNT_INCOMPLETE: 'Cadastro da conta incompleto.',
+  REFERENCE_MAPPING_ACCOUNT_INELIGIBLE: 'Conta arquivada, sintética ou inelegível.',
+  REFERENCE_MAPPING_COST_CENTER_INELIGIBLE: 'Centro de custo inativo ou sintético.',
+  REFERENCE_MAPPING_DUPLICATE_PAIR: 'Conta e centro possuem mais de uma decisão.',
+  REFERENCE_MAPPING_NOT_APPLICABLE_REVIEW_REQUIRED: 'Decisão não aplicável exige justificativa e revisão.',
+  REFERENCE_MAPPING_NOT_APPLICABLE_HAS_REFERENCE: 'Decisão não aplicável não pode ter referência.',
+  REFERENCE_MAPPING_INVALID_DECISION: 'Decisão inválida.',
+  REFERENCE_ACCOUNT_NOT_FOUND: 'Referência inexistente ou fora da vigência.',
+  REFERENCE_ACCOUNT_NATURE_MISMATCH: 'Natureza contábil incompatível com a referência.',
+  REFERENCE_PACKAGE_NOT_APPLICABLE: 'Pacote oficial sem cobertura comprovada para este exercício.',
+})[code] ?? `Impedimento ${code}.`;
+const dataLocal = (value: string): string => new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short',
+  timeStyle: 'medium', timeZone: 'America/Sao_Paulo', timeZoneName: 'short' }).format(new Date(value));
 
 export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empresaId: string; somenteLeitura?: boolean }) => {
   const cache = useQueryClient();
+  const arquivoCsvId = useId();
   const [calendarYear, setCalendarYear] = useState('2025');
   const [taxRegime, setTaxRegime] = useState<'LUCRO_PRESUMIDO' | 'SIMPLES_NACIONAL'>('LUCRO_PRESUMIDO');
   const [buscaConta, setBuscaConta] = useState('');
@@ -375,10 +398,14 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
         {!somenteLeitura ? <section className="grid gap-sm rounded-lg border border-border bg-card p-md" aria-label="Importação CSV referencial">
           <div><h5 className="text-title-sm">Importar decisões por CSV</h5>
             <p className="text-body-sm text-muted-foreground">Colunas: codigo_conta;codigo_centro_custo;decisao;codigo_referencial;justificativa. Centro vazio altera o vínculo-base. A prévia não modifica o rascunho.</p></div>
-          <label className="grid gap-xs text-label-md">Arquivo CSV
-            <input type="file" accept=".csv,text/csv" onChange={(event) => {
+          <label htmlFor={arquivoCsvId} className="grid w-fit gap-xs text-label-md">Arquivo CSV
+            <input id={arquivoCsvId} type="file" accept=".csv,text/csv" onChange={(event) => {
               setArquivoCsv(event.target.files?.[0] ?? null); setPreviaCsv(null);
-            }} className="max-w-full text-body-sm file:mr-sm file:rounded-md file:border file:border-border file:bg-background file:px-sm file:py-xs" />
+            }} className="peer sr-only" />
+            <span className="flex max-w-full flex-wrap items-center gap-sm rounded-md peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
+              <span className="rounded-md border border-border bg-background px-sm py-xs text-body-sm">Selecionar CSV</span>
+              <span className="max-w-xs truncate text-body-sm text-muted-foreground">{arquivoCsv?.name ?? 'Nenhum arquivo selecionado'}</span>
+            </span>
           </label>
           <div><Button variante="contorno" disabled={arquivoCsv === null || previsualizarCsv.isPending}
             onClick={() => { if (arquivoCsv !== null) previsualizarCsv.mutate(arquivoCsv); }}>
@@ -397,18 +424,21 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
           <p className="font-medium">{validacao.valid ? 'Pronto para publicação' : `${validacao.coverage.blockingErrors} impedimentos à publicação`}</p>
           <p>{validacao.coverage.total} contas · {validacao.coverage.mapped} mapeadas · {validacao.coverage.notApplicable} não aplicáveis · {validacao.coverage.pending} pendentes · {validacao.coverage.exceptions} exceções</p>
           {validacao.errors.length > 0 ? <ul className="max-h-64 list-disc overflow-y-auto pl-lg">{validacao.errors.map((error, index) => <li key={`${error.code}-${error.accountCode}-${index}`}>
-            {error.accountCode ?? 'Pacote'}{error.centerCode ? ` / ${error.centerCode}` : ''}: {error.code}
+            {error.accountCode ?? 'Pacote'}{error.centerCode ? ` / ${error.centerCode}` : ''}: {rotuloErro(error.code)}
           </li>)}</ul> : null}
         </section> : null}
         {!somenteLeitura ? <div className="flex flex-wrap justify-end gap-sm">
           <ConfirmacaoDeAcao gatilho={<Button variante="destrutiva">Descartar rascunho</Button>}
             titulo="Descartar rascunho referencial?" descricao={`As decisões do exercício ${calendarYear} deixarão de ser editáveis. O histórico de auditoria será preservado.`}
             rotuloDeConfirmacao="Descartar rascunho" destrutivo aoConfirmar={() => descartar.mutateAsync()} />
-          <Button variante="contorno" onClick={() => salvarDecisoes.mutate()} disabled={salvarDecisoes.isPending}>Salvar decisões</Button>
+          <Button variante="contorno" onClick={() => salvarDecisoes.mutate()}
+            disabled={salvarDecisoes.isPending || confirmarCsv.isPending || consulta.isFetching}>Salvar decisões</Button>
           <Button variante="contorno" onClick={() => validar.mutate()}
-            disabled={validar.isPending || edicaoDecisoes !== null || edicaoExcecoes !== null}>{validar.isPending ? 'Validando…' : 'Validar cobertura'}</Button>
+            disabled={validar.isPending || confirmarCsv.isPending || consulta.isFetching
+              || edicaoDecisoes !== null || edicaoExcecoes !== null}>{validar.isPending ? 'Validando…' : 'Validar cobertura'}</Button>
           <ConfirmacaoDeAcao gatilho={<Button variante="primaria" disabled={publicar.isPending || !validacao?.valid
-            || validacao.expectedRevision !== rascunho.revision || edicaoDecisoes !== null || edicaoExcecoes !== null}>Publicar versão</Button>}
+            || validar.isPending || confirmarCsv.isPending || consulta.isFetching || validacao.expectedRevision !== rascunho.revision
+            || edicaoDecisoes !== null || edicaoExcecoes !== null}>Publicar versão</Button>}
             titulo="Publicar plano referencial?" descricao={`A versão do exercício ${calendarYear} será imutável e substituirá a versão publicada anterior.`}
             rotuloDeConfirmacao="Publicar versão" aoConfirmar={() => publicar.mutateAsync()} />
         </div> : null}
@@ -419,7 +449,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
     {consulta.data !== undefined && consulta.data.mappings.length > 0 ? <section aria-labelledby="plano-referencial-historico" className="grid gap-sm">
       <h4 id="plano-referencial-historico" className="text-title-md">Rascunhos e versões</h4>
       <ul className="grid gap-sm">{consulta.data.mappings.map((mapping) => <li key={mapping.id} className="flex flex-wrap items-center justify-between gap-sm rounded-md border border-border p-md">
-        <span className="text-body-sm">{mapping.discardedAt ? 'Rascunho descartado' : mapping.status === 'DRAFT' ? 'Rascunho' : `Versão ${mapping.version ?? '—'}`} · {mapping.status}</span>
+        <span className="text-body-sm">{mapping.discardedAt ? 'Rascunho descartado' : mapping.status === 'DRAFT' ? 'Rascunho em edição' : `Versão ${mapping.version ?? '—'} · ${rotuloStatus(mapping.status)}`}</span>
         <span className="font-mono text-label-sm text-muted-foreground">{mapping.canonicalSha256 === null ? `revisão ${mapping.revision}` : formatarHash(mapping.canonicalSha256)}</span>
         <Button variante="contorno" onClick={() => setVersaoId(mapping.id)}>Consultar detalhes</Button>
       </li>)}</ul>
@@ -440,12 +470,12 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
           <span className="font-mono">{item.accountCode}</span>{item.centerCode ? ` · centro ${item.centerCode}` : ' · base'}
           {' → '}{item.kind === 'MAPPED' ? item.referenceCode : `Não aplicável: ${item.reason}`}</li>)}</ul>
         <h5 className="text-title-sm">Auditoria</h5>
-        <ul className="grid gap-xs text-body-sm">{versao.data.events.map((item, index) => <li key={`${item.occurredAt}/${index}`}>{item.action} · {item.result} · {item.occurredAt}</li>)}</ul>
+        <ul className="grid gap-xs text-body-sm">{versao.data.events.map((item, index) => <li key={`${item.occurredAt}/${index}`}>{rotuloEvento(item.action)} · {item.result === 'SUCESSO' ? 'Concluído' : item.result === 'RECUSADO' ? 'Recusado' : 'Falhou'} · {dataLocal(item.occurredAt)}</li>)}</ul>
       </> : null}
     </section> : null}
     {pacotesHistoricos.length > 0 ? <details className="rounded-md border border-border p-md">
       <summary className="cursor-pointer text-label-md">Pacotes históricos ou indisponíveis</summary>
-      <ul className="mt-sm grid gap-xs">{pacotesHistoricos.map((item) => <li key={item.id} className="text-body-sm">{item.sourceDocument} · {item.revision} · {item.status}</li>)}</ul>
+      <ul className="mt-sm grid gap-xs">{pacotesHistoricos.map((item) => <li key={item.id} className="text-body-sm">{item.sourceDocument} · {item.revision} · {rotuloStatus(item.status)}</li>)}</ul>
     </details> : null}
   </section>;
 };

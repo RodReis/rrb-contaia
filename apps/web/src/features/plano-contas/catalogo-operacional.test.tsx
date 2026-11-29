@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { ler } = vi.hoisted(() => ({ ler: vi.fn() }));
 vi.mock('../importacao/api', () => ({ ler }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('../usuarios/queries', () => ({ useSessao: () => ({ data: { permissoes: ['contabil.estrutura_contabil.consultar','contabil.estrutura_contabil.manter_plano_contas','contabil.estrutura_contabil.arquivar','contabil.estrutura_contabil.reativar'] } }) }));
+vi.mock('../usuarios/queries', () => ({ useSessao: () => ({ data: { permissoes: ['contabil.estrutura_contabil.consultar','contabil.estrutura_contabil.manter_plano_contas','contabil.estrutura_contabil.arquivar','contabil.estrutura_contabil.reativar','contabil.plano_referencial.consultar','contabil.plano_referencial.manter'] } }) }));
 
 import { CatalogoOperacional } from './catalogo-operacional';
 
