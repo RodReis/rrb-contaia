@@ -78,5 +78,11 @@ describe('F47 CSV no PostgreSQL real', () => {
     await expect(service.confirmarCsv(actor, companyId, draft.mappingId, pending.previewId,
       pending.fileHash, applied.revision, 'f47-csv-drift-confirm'))
       .rejects.toMatchObject({ codigo: 'REFERENCE_MAPPING_VERSION_CONFLICT' });
+    const diagnosis = await service.validar(actor, companyId, draft.mappingId, applied.revision, 'f47-validate');
+    expect(diagnosis).toMatchObject({ valid: true,
+      coverage: { total: 1, mapped: 1, pending: 0, exceptions: 1, blockingErrors: 0 }, errors: [] });
+    const published = await service.publicar(actor, companyId, draft.mappingId, applied.revision, 'f47-publish');
+    expect(published).toMatchObject({ status: 'PUBLISHED', version: 1,
+      canonicalSha256: expect.stringMatching(/^[0-9a-f]{64}$/u) });
   });
 });

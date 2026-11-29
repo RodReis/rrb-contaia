@@ -57,6 +57,12 @@ const PreviaCsvSchema = z.object({
     pending: z.number(), exceptions: z.number() }),
   errors: z.array(z.object({ line: z.number().nullable(), code: z.string(), message: z.string() })),
 });
+const ValidacaoSchema = z.object({
+  mappingId: z.string(), expectedRevision: z.number(), valid: z.boolean(),
+  coverage: z.object({ total: z.number(), mapped: z.number(), notApplicable: z.number(),
+    pending: z.number(), exceptions: z.number(), blockingErrors: z.number() }),
+  errors: z.array(z.object({ code: z.string(), accountCode: z.string().nullable(), centerCode: z.string().nullable() })),
+});
 
 const ReferenciaPicker = ({ label, value, options, disabled, onChange }: {
   label: string; value: string; options: readonly { code: string; description: string; parentCode: string | null;
@@ -123,6 +129,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const [versaoId, setVersaoId] = useState<string | null>(null);
   const [arquivoCsv, setArquivoCsv] = useState<File | null>(null);
   const [previaCsv, setPreviaCsv] = useState<z.infer<typeof PreviaCsvSchema> | null>(null);
+  const [validacao, setValidacao] = useState<z.infer<typeof ValidacaoSchema> | null>(null);
   const [edicaoExcecoes, setEdicaoExcecoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const [edicaoDecisoes, setEdicaoDecisoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const consulta = useQuery({
@@ -165,15 +172,18 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const pendentes = Math.max(0, totalContas - decisoesCompletas);
 
   const atualizarDecisao = (codigo: string, alteracao: Partial<DecisaoRascunho>) => {
+    setValidacao(null);
     const atual = decisoes[codigo] ?? { kind: '' as const, referenceCode: '', reason: '' };
     setEdicaoDecisoes({ key: chaveRascunho, values: { ...decisoes, [codigo]: { ...atual, ...alteracao } } });
   };
   const atualizarExcecao = (conta: string, centro: string, alteracao: Partial<DecisaoRascunho>) => {
+    setValidacao(null);
     const key = `${conta}\u0000${centro}`;
     const atual = excecoes[key] ?? { kind: 'MAPPED' as const, referenceCode: '', reason: '' };
     setEdicaoExcecoes({ key: chaveRascunho, values: { ...excecoes, [key]: { ...atual, ...alteracao } } });
   };
   const removerExcecao = (conta: string, centro: string) => {
+    setValidacao(null);
     const values = { ...excecoes };
     delete values[`${conta}\u0000${centro}`];
     setEdicaoExcecoes({ key: chaveRascunho, values });
@@ -198,7 +208,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
           ...Object.entries(decisoes).flatMap(([accountCode, item]) => item.kind === '' ? [] : [{ accountCode, centerCode: null,
           kind: item.kind, referenceCode: item.kind === 'MAPPED' ? item.referenceCode || null : null,
           reason: item.kind === 'NOT_APPLICABLE' ? item.reason || null : null }])] }) }),
-    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); setPreviaCsv(null); toast.success('Decisões do rascunho salvas.'); await invalidar(); },
+    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); setPreviaCsv(null); setValidacao(null); toast.success('Decisões do rascunho salvas.'); await invalidar(); },
     onError: () => toast.error('Não foi possível salvar. Atualize o rascunho e tente novamente.'),
   });
   const previsualizarCsv = useMutation({
@@ -209,7 +219,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       return PreviaCsvSchema.parse(await ler(`/empresas/${empresaId}/plano-referencial/rascunhos/${rascunho?.id}/csv/previsualizacao`,
         { method: 'POST', body }));
     },
-    onSuccess: setPreviaCsv,
+    onSuccess: (result) => { setPreviaCsv(result); setValidacao(null); },
     onError: () => toast.error('Não foi possível analisar o CSV. Confira o formato e tente novamente.'),
   });
   const confirmarCsv = useMutation({
@@ -219,15 +229,24 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       }),
     }),
     onSuccess: async () => {
-      setPreviaCsv(null); setArquivoCsv(null); setEdicaoDecisoes(null); setEdicaoExcecoes(null);
+      setPreviaCsv(null); setArquivoCsv(null); setEdicaoDecisoes(null); setEdicaoExcecoes(null); setValidacao(null);
       toast.success('Importação CSV aplicada ao rascunho.'); await invalidar();
     },
     onError: () => toast.error('O rascunho ou os cadastros mudaram. Gere uma nova prévia antes de confirmar.'),
   });
+  const validar = useMutation({
+    mutationFn: async () => ValidacaoSchema.parse(await ler(
+      `/empresas/${empresaId}/plano-referencial/rascunhos/${rascunho?.id}/validacao`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedRevision: rascunho?.revision }),
+      })),
+    onSuccess: setValidacao,
+    onError: () => toast.error('Não foi possível validar. Atualize o rascunho.'),
+  });
   const publicar = useMutation({
     mutationFn: () => ler(`/empresas/${empresaId}/plano-referencial/rascunhos/${rascunho?.id}/publicacao`, { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: rascunho?.revision }) }),
-    onSuccess: async () => { toast.success('Versão referencial publicada.'); await invalidar(); },
+    onSuccess: async () => { setValidacao(null); toast.success('Versão referencial publicada.'); await invalidar(); },
     onError: () => toast.error('A publicação foi bloqueada. Revise cobertura e compatibilidade.'),
   });
   const descartar = useMutation({
@@ -235,7 +254,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ expectedRevision: rascunho?.revision }),
     }),
-    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); setPreviaCsv(null); toast.success('Rascunho descartado.'); await invalidar(); },
+    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); setPreviaCsv(null); setValidacao(null); toast.success('Rascunho descartado.'); await invalidar(); },
     onError: () => toast.error('Não foi possível descartar. Recarregue o rascunho.'),
   });
 
@@ -374,12 +393,22 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
               onClick={() => confirmarCsv.mutate()}>{confirmarCsv.isPending ? 'Aplicando…' : 'Confirmar importação CSV'}</Button></div> : null}
           </div> : null}
         </section> : null}
+        {validacao !== null && validacao.expectedRevision === rascunho.revision ? <section className="grid gap-sm rounded-md border border-border bg-card p-md text-body-sm" aria-label="Resultado da validação">
+          <p className="font-medium">{validacao.valid ? 'Pronto para publicação' : `${validacao.coverage.blockingErrors} impedimentos à publicação`}</p>
+          <p>{validacao.coverage.total} contas · {validacao.coverage.mapped} mapeadas · {validacao.coverage.notApplicable} não aplicáveis · {validacao.coverage.pending} pendentes · {validacao.coverage.exceptions} exceções</p>
+          {validacao.errors.length > 0 ? <ul className="max-h-64 list-disc overflow-y-auto pl-lg">{validacao.errors.map((error, index) => <li key={`${error.code}-${error.accountCode}-${index}`}>
+            {error.accountCode ?? 'Pacote'}{error.centerCode ? ` / ${error.centerCode}` : ''}: {error.code}
+          </li>)}</ul> : null}
+        </section> : null}
         {!somenteLeitura ? <div className="flex flex-wrap justify-end gap-sm">
           <ConfirmacaoDeAcao gatilho={<Button variante="destrutiva">Descartar rascunho</Button>}
             titulo="Descartar rascunho referencial?" descricao={`As decisões do exercício ${calendarYear} deixarão de ser editáveis. O histórico de auditoria será preservado.`}
             rotuloDeConfirmacao="Descartar rascunho" destrutivo aoConfirmar={() => descartar.mutateAsync()} />
           <Button variante="contorno" onClick={() => salvarDecisoes.mutate()} disabled={salvarDecisoes.isPending}>Salvar decisões</Button>
-          <ConfirmacaoDeAcao gatilho={<Button variante="primaria" disabled={publicar.isPending || pendentes > 0}>Validar e publicar</Button>}
+          <Button variante="contorno" onClick={() => validar.mutate()}
+            disabled={validar.isPending || edicaoDecisoes !== null || edicaoExcecoes !== null}>{validar.isPending ? 'Validando…' : 'Validar cobertura'}</Button>
+          <ConfirmacaoDeAcao gatilho={<Button variante="primaria" disabled={publicar.isPending || !validacao?.valid
+            || validacao.expectedRevision !== rascunho.revision || edicaoDecisoes !== null || edicaoExcecoes !== null}>Publicar versão</Button>}
             titulo="Publicar plano referencial?" descricao={`A versão do exercício ${calendarYear} será imutável e substituirá a versão publicada anterior.`}
             rotuloDeConfirmacao="Publicar versão" aoConfirmar={() => publicar.mutateAsync()} />
         </div> : null}

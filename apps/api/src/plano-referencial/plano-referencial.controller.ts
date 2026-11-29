@@ -67,6 +67,15 @@ export class PlanoReferencialController {
       mappingId, dados.previewId, dados.fileHash, dados.expectedRevision, obterCorrelationId(req));
   }
 
+  @Post('rascunhos/:mappingId/validacao')
+  @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
+  validar(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,
+    @Param('mappingId') mappingId: string, @Body() body: unknown) {
+    const dados = analisar(publicarReferencialSchema, body);
+    return this.plano.validar({ tenantId: tenantDa(req), usuarioId: autorDa(req).usuarioId }, empresaId,
+      mappingId, dados.expectedRevision, obterCorrelationId(req));
+  }
+
   @Post('rascunhos/:mappingId/descarte')
   @ExigePermissao('contabil.estrutura_contabil.manter_plano_contas')
   descartar(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string,

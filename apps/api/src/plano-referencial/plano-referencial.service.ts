@@ -407,6 +407,77 @@ export class PlanoReferencialService {
     });
   }
 
+  private async diagnostico(cliente: PoolClient, companyId: string, mappingId: string,
+    packageId: string, calendarYear: number) {
+    const { rows: accountRows } = await cliente.query<{ id: string; code: string; active: boolean; analytical: boolean; complete: boolean; accountClass: string | null }>(
+      `select id,codigo as code,not arquivada as active,tipo='analitica' as analytical,
+        (classe_contabil is not null and politica_centro_custo is not null) as complete,
+        classe_contabil as "accountClass" from app.conta_contabil where empresa_id=$1`, [companyId]);
+    const { rows: centerRows } = await cliente.query<{ id: string; code: string; active: boolean; analytical: boolean }>(
+      `select id,codigo as code,not arquivada as active,tipo='analitica' as analytical
+        from app.centro_custo where empresa_id=$1`, [companyId]);
+    const { rows: references } = await cliente.query<{ packageId: string; code: string; active: boolean; sourceNature: string }>(
+      `select package_id as "packageId",code,
+        (status='ACTIVE' and account_type='A' and source_nature in ('1','2','3','4')
+          and (valid_from is null or valid_from<=make_date($2,12,31))
+          and (valid_to is null or valid_to>=make_date($2,1,1))) as active,
+        source_nature as "sourceNature" from app.list_reference_accounting_accounts($1)`, [packageId, calendarYear]);
+    const { rows: entryRows } = await cliente.query<{ accountId: string; centerId: string | null;
+      kind: 'MAPPED' | 'NOT_APPLICABLE'; referenceCode: string | null; reason: string | null;
+      authorId: string; reviewedBy: string | null }>(
+      `select account_id as "accountId",center_id as "centerId",kind,reference_code as "referenceCode",
+        reason,author_id as "authorId",reviewed_by as "reviewedBy"
+        from app.company_reference_mapping_entry where mapping_id=$1 and active`, [mappingId]);
+    const rawErrors = validarPublicacaoReferencial({ packageId, accounts: accountRows,
+      costCenters: centerRows, decisions: entryRows,
+      references: references.map((item) => ({ ...item, sourceNature: item.sourceNature as '1' | '2' | '3' | '4' })) });
+    const accountCode = new Map(accountRows.map((item) => [item.id, item.code]));
+    const centerCode = new Map(centerRows.map((item) => [item.id, item.code]));
+    const errors = rawErrors.map((item) => ({ ...item, accountCode: accountCode.get(item.accountId) ?? null,
+      centerCode: item.centerId === null ? null : centerCode.get(item.centerId) ?? null }));
+    const eligible = accountRows.filter((item) => item.active && item.analytical);
+    const base = new Map(entryRows.filter((item) => item.centerId === null).map((item) => [item.accountId, item]));
+    const mapped = eligible.filter((item) => base.get(item.id)?.kind === 'MAPPED').length;
+    const notApplicable = eligible.filter((item) => base.get(item.id)?.kind === 'NOT_APPLICABLE').length;
+    return { accountRows, centerRows, entryRows, errors,
+      coverage: { total: eligible.length, mapped, notApplicable, pending: eligible.length - mapped - notApplicable,
+        exceptions: entryRows.filter((item) => item.centerId !== null).length, blockingErrors: errors.length } };
+  }
+
+  validar(ator: Ator, companyId: string, mappingId: string, expectedRevision: number, correlationId: string) {
+    return this.contexto(ator, async (cliente) => {
+      const mapping = (await cliente.query<{ packageId: string; packageSha256: string; calendarYear: number;
+        taxRegime: RegimeReferencial; specialSituation: string | null; revision: number;
+        status: string; discardedAt: Date | null }>(`select package_id as "packageId",package_sha256 as "packageSha256",
+        calendar_year as "calendarYear",tax_regime as "taxRegime",special_situation as "specialSituation",
+        revision,status,discarded_at as "discardedAt" from app.company_reference_mapping
+        where id=$1 and company_id=$2 for update`, [mappingId, companyId])).rows[0];
+      if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Rascunho não encontrado.');
+      if (mapping.status !== 'DRAFT' || mapping.discardedAt !== null || mapping.revision !== expectedRevision) {
+        throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_VERSION_CONFLICT, 'Rascunho alterado desde a última consulta.');
+      }
+      const packages = await this.pacotes(cliente);
+      const selected = packages.find((item) => item.id === mapping.packageId);
+      const applicability = avaliarAplicabilidadeReferencial({ regime: mapping.taxRegime, year: mapping.calendarYear,
+        situation: mapping.specialSituation, packages: packages.map(({ id, status, coveredCalendarYears, coveredSpecialSituations }) => ({
+          id, status, calendarYears: coveredCalendarYears, specialSituations: coveredSpecialSituations,
+        })) });
+      const packageError = selected?.status === 'AVAILABLE' && selected.canonicalSha256 === mapping.packageSha256
+        && applicability.packageId === mapping.packageId && applicability.status !== 'INDETERMINATE' ? []
+        : [{ code: 'REFERENCE_PACKAGE_NOT_APPLICABLE', accountId: null, centerId: null,
+          accountCode: null, centerCode: null }];
+      const diagnosis = await this.diagnostico(cliente, companyId, mappingId, mapping.packageId, mapping.calendarYear);
+      const errors = [...packageError, ...diagnosis.errors];
+      await cliente.query(`insert into app.company_reference_mapping_event
+        (tenant_id,company_id,mapping_id,actor_id,action,result,details,correlation_id)
+        values($1,$2,$3,$4,'VALIDATED',$5,$6::jsonb,$7)`,
+      [ator.tenantId, companyId, mappingId, ator.usuarioId, errors.length ? 'RECUSADO' : 'SUCESSO',
+        JSON.stringify({ revision: expectedRevision, errors: errors.length, coverage: diagnosis.coverage }), correlationId]);
+      return { mappingId, expectedRevision, valid: errors.length === 0, coverage: { ...diagnosis.coverage,
+        blockingErrors: errors.length }, errors };
+    });
+  }
+
   publicar(ator: Ator, companyId: string, mappingId: string, expectedRevision: number, correlationId: string) {
     return this.contexto(ator, async (cliente) => {
       const { rows: mappings } = await cliente.query<{ id: string; packageId: string; packageSha256: string; calendarYear: number; taxRegime: RegimeReferencial; specialSituation: string | null; revision: number; status: string; discardedAt: Date | null }>(
@@ -430,24 +501,8 @@ export class PlanoReferencialService {
       if (applicability.status === 'INDETERMINATE' || applicability.packageId !== mapping.packageId) {
         throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_PACKAGE_NOT_APPLICABLE, 'O pacote não cobre o exercício ou a situação do rascunho.');
       }
-      const { rows: accountRows } = await cliente.query<{ id: string; active: boolean; analytical: boolean; complete: boolean; accountClass: string | null }>(
-        `select id,not arquivada as active,tipo='analitica' as analytical,
-          (classe_contabil is not null and politica_centro_custo is not null) as complete,
-          classe_contabil as "accountClass"
-         from app.conta_contabil where empresa_id=$1`, [companyId]);
-      const { rows: centerRows } = await cliente.query<{ id: string; active: boolean; analytical: boolean; code: string }>(
-        `select id,not arquivada as active,tipo='analitica' as analytical,codigo as code from app.centro_custo where empresa_id=$1`, [companyId]);
-      const { rows: references } = await cliente.query<{ packageId: string; code: string; active: boolean; sourceNature: string }>(
-        `select package_id as "packageId",code,(status='ACTIVE' and account_type='A' and source_nature in ('1','2','3','4') and (valid_from is null or valid_from<=make_date($2,12,31)) and (valid_to is null or valid_to>=make_date($2,1,1))) as active,
-         source_nature as "sourceNature"
-         from app.list_reference_accounting_accounts($1)`, [mapping.packageId, mapping.calendarYear]);
-      const { rows: entryRows } = await cliente.query<{ accountId: string; centerId: string | null; kind: 'MAPPED' | 'NOT_APPLICABLE'; referenceCode: string | null; reason: string | null; authorId: string; reviewedBy: string | null }>(
-        `select account_id as "accountId",center_id as "centerId",kind,reference_code as "referenceCode",reason,author_id as "authorId",reviewed_by as "reviewedBy"
-         from app.company_reference_mapping_entry where mapping_id=$1 and active`, [mappingId]);
-      const errors = validarPublicacaoReferencial({ packageId: mapping.packageId,
-        accounts: accountRows,
-        costCenters: centerRows, decisions: entryRows,
-        references: references.map((item) => ({ ...item, sourceNature: item.sourceNature as '1' | '2' | '3' | '4' })) });
+      const { centerRows, entryRows, errors } = await this.diagnostico(cliente, companyId, mappingId,
+        mapping.packageId, mapping.calendarYear);
       if (errors.length > 0) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_INCOMPLETE,
         'A publicação foi bloqueada por pendências de cobertura ou compatibilidade.', [], { errors });
       const packageAccounts = await cliente.query<{ canonicalSha256: string }>(`select canonical_sha256 as "canonicalSha256" from app.list_reference_accounting_packages() where id=$1`, [mapping.packageId]);

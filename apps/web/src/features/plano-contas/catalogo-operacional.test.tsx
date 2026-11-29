@@ -85,6 +85,8 @@ describe('catálogo contábil operacional', () => {
     ler.mockImplementation(async (path: string, options?: { method?: string }) => {
       if (path.includes('/plano-referencial?')) return consulta;
       if (options?.method === 'PUT') return { mappingId: 'mapping-1', revision: 3, status: 'DRAFT' };
+      if (path.endsWith('/validacao')) return { mappingId: 'mapping-1', expectedRevision: 2, valid: true,
+        coverage: { total: 1, mapped: 1, notApplicable: 0, pending: 0, exceptions: 1, blockingErrors: 0 }, errors: [] };
       return { items: [], nextCursor: null, incompleteCount: 0 };
     });
     envolver(<CatalogoOperacional empresaId="empresa-1" somenteLeitura={false} />);
@@ -106,5 +108,10 @@ describe('catálogo contábil operacional', () => {
       { accountCode: '1.01', centerCode: 'NORTE', referenceCode: '1.01', kind: 'MAPPED' },
       { accountCode: '1.01', centerCode: null, referenceCode: '1.01', kind: 'MAPPED' },
     ] });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Validar cobertura' })).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Publicar versão' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Validar cobertura' }));
+    expect(await screen.findByText('Pronto para publicação')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Publicar versão' })).toBeEnabled();
   });
 });
