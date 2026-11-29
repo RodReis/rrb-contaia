@@ -3,7 +3,19 @@ import { createHash } from 'node:crypto';
 export type RegimeReferencial = 'LUCRO_PRESUMIDO' | 'SIMPLES_NACIONAL';
 export type AplicabilidadeReferencial = 'APPLICABLE' | 'OPTIONAL' | 'INDETERMINATE';
 export type EstadoPacoteReferencial = 'AVAILABLE' | 'SUPERSEDED' | 'REVOKED' | 'UNAVAILABLE';
-export type NaturezaReferencial = 'DEBIT' | 'CREDIT';
+/** COD_NAT da tabela oficial: 1 ativo, 2 passivo, 3 patrimônio, 4 resultado. */
+export type NaturezaReferencial = '1' | '2' | '3' | '4';
+
+export const naturezaReferencialDaClasse = (accountClass: string | null): NaturezaReferencial | null => {
+  switch (accountClass) {
+    case 'ASSET': return '1';
+    case 'LIABILITY': return '2';
+    case 'EQUITY': return '3';
+    case 'REVENUE':
+    case 'EXPENSE': return '4';
+    default: return null;
+  }
+};
 
 export interface PacoteReferencial {
   readonly id: string;
@@ -17,7 +29,7 @@ export interface ContaReferencialDaEmpresa {
   readonly active: boolean;
   readonly analytical: boolean;
   readonly complete: boolean;
-  readonly normalBalance: NaturezaReferencial;
+  readonly accountClass: string | null;
 }
 
 export interface CentroReferencialDaEmpresa {
@@ -40,7 +52,7 @@ export interface ReferenciaContabil {
   readonly code: string;
   readonly packageId: string;
   readonly active: boolean;
-  readonly normalBalance: NaturezaReferencial;
+  readonly sourceNature: NaturezaReferencial;
 }
 
 export interface ErroValidacaoPublicacaoReferencial {
@@ -157,7 +169,7 @@ export const validarPublicacaoReferencial = (input: {
     const reference = decision.referenceCode === null ? undefined : referenceByCode.get(decision.referenceCode);
     if (reference === undefined) {
       addError('REFERENCE_ACCOUNT_NOT_FOUND', decision.accountId, decision.centerId);
-    } else if (account !== undefined && account.normalBalance !== reference.normalBalance) {
+    } else if (account !== undefined && naturezaReferencialDaClasse(account.accountClass) !== reference.sourceNature) {
       addError('REFERENCE_ACCOUNT_NATURE_MISMATCH', decision.accountId, decision.centerId);
     }
   }

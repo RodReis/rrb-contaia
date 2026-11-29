@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { z } from 'zod';
 import { toast } from 'sonner';
+import { naturezaReferencialDaClasse } from '@contaia/domain';
 
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
@@ -155,7 +156,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
           <table className="w-full min-w-[44rem] text-left text-body-sm"><thead className="bg-muted/40 text-label-sm"><tr><th className="p-sm">Conta da empresa</th><th className="p-sm">Natureza</th><th className="p-sm">Decisão</th><th className="p-sm">Conta referencial / justificativa</th></tr></thead>
             <tbody>{contasFiltradas.map((account) => {
               const current = decisoes[account.code] ?? { kind: '' as const, referenceCode: '', reason: '' };
-              const natureza = account.nature === 'devedora' ? 'DEBIT' : account.nature === 'credora' ? 'CREDIT' : '';
+              const natureza = naturezaReferencialDaClasse(account.accountClass);
               const refs = consulta.data?.referenceAccounts.filter((item) => item.sourceNature === natureza
                 && (item.validFrom === null || item.validFrom.slice(0, 4) <= calendarYear)
                 && (item.validTo === null || item.validTo.slice(0, 4) >= calendarYear)) ?? [];

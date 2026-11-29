@@ -49,9 +49,9 @@ describe('PlanoReferencialService', () => {
   it('atualiza decisões do rascunho com revisão otimista e trilha append-only', async () => {
     mocks.query
       .mockResolvedValueOnce({ rows: [{ id: 'mapping-1', packageId: 'pkg-2025', revision: 2, status: 'DRAFT' }] })
-      .mockResolvedValueOnce({ rows: [{ id: 'account-1', code: '1.1', nature: 'devedora', eligible: true, complete: true }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'account-1', code: '1.1', accountClass: 'ASSET', eligible: true, complete: true }] })
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ code: '1.01', sourceNature: 'DEBIT', status: 'ACTIVE' }] })
+      .mockResolvedValueOnce({ rows: [{ code: '1.01', sourceNature: '1', status: 'ACTIVE' }] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
@@ -68,9 +68,9 @@ describe('PlanoReferencialService', () => {
   it('não altera decisões quando a natureza referencial diverge', async () => {
     mocks.query
       .mockResolvedValueOnce({ rows: [{ id: 'mapping-1', packageId: 'pkg-2025', revision: 0, status: 'DRAFT' }] })
-      .mockResolvedValueOnce({ rows: [{ id: 'account-1', code: '1.1', nature: 'devedora', eligible: true, complete: true }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'account-1', code: '1.1', accountClass: 'ASSET', eligible: true, complete: true }] })
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ code: '2.01', sourceNature: 'CREDIT', status: 'ACTIVE' }] });
+      .mockResolvedValueOnce({ rows: [{ code: '2.01', sourceNature: '2', status: 'ACTIVE' }] });
     const service = new PlanoReferencialService({ instancia: {} } as never);
     await expect(service.atualizarDecisoes({ tenantId: 'tenant-1', usuarioId: 'user-1' }, 'company-1', 'mapping-1', 0,
       [{ accountCode: '1.1', centerCode: null, kind: 'MAPPED', referenceCode: '2.01', reason: null }], 'corr-1'))
@@ -96,9 +96,9 @@ describe('PlanoReferencialService', () => {
       .mockResolvedValueOnce({ rows: [{ id: 'pkg-2025', authority: 'RFB', sourceDocument: 'ECF leiaute 12', sourceUrl: 'https://example.test',
         layout: '12', revision: '2026-09-07', coveredCalendarYears: [2025], coveredSpecialSituations: [], downloadedAt: new Date(),
         sourceSha256: 'b'.repeat(64), canonicalSha256: 'a'.repeat(64), status: 'AVAILABLE' }] })
-      .mockResolvedValueOnce({ rows: [{ id: 'account-1', active: true, analytical: true, complete: true, normalBalance: 'DEBIT' }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'account-1', active: true, analytical: true, complete: true, accountClass: 'ASSET' }] })
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ packageId: 'pkg-2025', code: '1.01', active: true, normalBalance: 'DEBIT' }] })
+      .mockResolvedValueOnce({ rows: [{ packageId: 'pkg-2025', code: '1.01', active: true, sourceNature: '1' }] })
       .mockResolvedValueOnce({ rows: [{ accountId: 'account-1', centerId: null, kind: 'MAPPED', referenceCode: '1.01', reason: null, authorId: 'user-1', reviewedBy: null }] })
       .mockResolvedValueOnce({ rows: [{ canonicalSha256: 'a'.repeat(64) }] })
       .mockResolvedValueOnce({ rows: [] })

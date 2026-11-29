@@ -1,4 +1,4 @@
-import { avaliarAplicabilidadeReferencial, CODIGOS_DE_ERRO, ErroDeDominio, hashMapeamentoReferencial, validarPublicacaoReferencial, type DecisaoReferencial, type PacoteReferencial, type RegimeReferencial } from '@contaia/domain';
+import { avaliarAplicabilidadeReferencial, CODIGOS_DE_ERRO, ErroDeDominio, hashMapeamentoReferencial, naturezaReferencialDaClasse, validarPublicacaoReferencial, type DecisaoReferencial, type PacoteReferencial, type RegimeReferencial } from '@contaia/domain';
 import { comContextoHumano } from '@contaia/db';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
@@ -56,7 +56,9 @@ export class PlanoReferencialService {
       const selectedPackageId = applicability.packageId;
       const referenceAccounts = selectedPackageId === null ? [] : (await cliente.query(`select code,description,source_nature as "sourceNature",
         parent_code as "parentCode",valid_from as "validFrom",valid_to as "validTo",status
-        from app.list_reference_accounting_accounts($1) where status='ACTIVE' order by code`, [selectedPackageId])).rows;
+        from app.list_reference_accounting_accounts($1) where status='ACTIVE' and account_type='A'
+          and (valid_from is null or valid_from<=make_date($2,12,31))
+          and (valid_to is null or valid_to>=make_date($2,1,1)) order by code`, [selectedPackageId, calendarYear])).rows;
       const draft = mappings.find((item: { status: string }) => item.status === 'DRAFT') as { id: string } | undefined;
       const decisions = draft === undefined ? [] : (await cliente.query(`select a.codigo as "accountCode",c.codigo as "centerCode",e.kind,
         e.reference_code as "referenceCode",e.reason from app.company_reference_mapping_entry e
@@ -127,14 +129,18 @@ export class PlanoReferencialService {
       if (mapping.status !== 'DRAFT' || mapping.revision !== expectedRevision) {
         throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_VERSION_CONFLICT, 'O rascunho mudou; atualize antes de salvar.');
       }
-      const { rows: accounts } = await cliente.query<{ id: string; code: string; nature: string; eligible: boolean; complete: boolean }>(
-        `select id,codigo as code,natureza as nature,(tipo='analitica' and not arquivada) as eligible,
+      const { rows: accounts } = await cliente.query<{ id: string; code: string; accountClass: string | null; eligible: boolean; complete: boolean }>(
+        `select id,codigo as code,classe_contabil as "accountClass",(tipo='analitica' and not arquivada) as eligible,
           (tipo='analitica' and not arquivada and classe_contabil is not null and politica_centro_custo is not null) as complete
          from app.conta_contabil where empresa_id=$1`, [companyId]);
       const { rows: centers } = await cliente.query<{ id: string; code: string; eligible: boolean }>(
         `select id,codigo as code,(tipo='analitica' and not arquivada) as eligible from app.centro_custo where empresa_id=$1`, [companyId]);
-      const { rows: references } = await cliente.query<{ code: string; sourceNature: string; status: string }>(
-        `select code,source_nature as "sourceNature",status from app.list_reference_accounting_accounts($1)`, [mapping.packageId]);
+      const { rows: references } = await cliente.query<{ code: string; sourceNature: string; status: string; accountType: string; valid: boolean }>(
+        `select code,source_nature as "sourceNature",status,account_type as "accountType",
+          (valid_from is null or valid_from<=make_date(m.calendar_year,12,31))
+          and (valid_to is null or valid_to>=make_date(m.calendar_year,1,1)) as valid
+         from app.list_reference_accounting_accounts($1)
+         cross join app.company_reference_mapping m where m.id=$2`, [mapping.packageId, mappingId]);
       const accountsByCode = new Map(accounts.map((item) => [item.code, item]));
       const centersByCode = new Map(centers.map((item) => [item.code, item]));
       const referencesByCode = new Map(references.map((item) => [item.code, item]));
@@ -158,10 +164,9 @@ export class PlanoReferencialService {
         } else {
           if (item.reason !== null || item.referenceCode === null) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_INVALID_DECISION, 'A decisão mapeada exige somente um código referencial.');
           const reference = referencesByCode.get(item.referenceCode);
-          if (reference === undefined || reference.status !== 'ACTIVE') throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_ACCOUNT_NOT_FOUND, 'Conta referencial inexistente ou inativa no pacote.');
-          const nature = account.nature === 'devedora' ? 'DEBIT' : account.nature === 'credora' ? 'CREDIT' : null;
-          const referenceNature = reference.sourceNature === 'DEBIT' || reference.sourceNature === 'CREDIT' ? reference.sourceNature : null;
-          if (nature === null || referenceNature === null || nature !== referenceNature) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_ACCOUNT_NATURE_MISMATCH, 'A natureza da conta não é compatível com a referência.');
+          if (reference === undefined || reference.status !== 'ACTIVE' || reference.accountType === 'S' || reference.valid === false) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_ACCOUNT_NOT_FOUND, 'Conta referencial inexistente ou inativa no pacote.');
+          const nature = naturezaReferencialDaClasse(account.accountClass);
+          if (nature === null || nature !== reference.sourceNature) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_ACCOUNT_NATURE_MISMATCH, 'A natureza da conta não é compatível com a referência.');
         }
         decisions.push({ accountId: account.id, centerId: center?.id ?? null, kind: item.kind,
           referenceCode: item.referenceCode, reason: item.reason, authorId: ator.usuarioId,
@@ -207,24 +212,24 @@ export class PlanoReferencialService {
       if (applicability.status === 'INDETERMINATE' || applicability.packageId !== mapping.packageId) {
         throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_PACKAGE_NOT_APPLICABLE, 'O pacote não cobre o exercício ou a situação do rascunho.');
       }
-      const { rows: accountRows } = await cliente.query<{ id: string; active: boolean; analytical: boolean; complete: boolean; normalBalance: string }>(
+      const { rows: accountRows } = await cliente.query<{ id: string; active: boolean; analytical: boolean; complete: boolean; accountClass: string | null }>(
         `select id,not arquivada as active,tipo='analitica' as analytical,
           (classe_contabil is not null and politica_centro_custo is not null) as complete,
-          case natureza when 'devedora' then 'DEBIT' when 'credora' then 'CREDIT' else 'UNKNOWN' end as "normalBalance"
+          classe_contabil as "accountClass"
          from app.conta_contabil where empresa_id=$1`, [companyId]);
       const { rows: centerRows } = await cliente.query<{ id: string; active: boolean; analytical: boolean; code: string }>(
         `select id,not arquivada as active,tipo='analitica' as analytical,codigo as code from app.centro_custo where empresa_id=$1`, [companyId]);
-      const { rows: references } = await cliente.query<{ packageId: string; code: string; active: boolean; normalBalance: string }>(
-        `select package_id as "packageId",code,(status='ACTIVE' and source_nature in ('DEBIT','CREDIT') and (valid_from is null or valid_from<=make_date($2,12,31)) and (valid_to is null or valid_to>=make_date($2,1,1))) as active,
-         case source_nature when 'DEBIT' then 'DEBIT' when 'CREDIT' then 'CREDIT' else 'UNKNOWN' end as "normalBalance"
+      const { rows: references } = await cliente.query<{ packageId: string; code: string; active: boolean; sourceNature: string }>(
+        `select package_id as "packageId",code,(status='ACTIVE' and account_type='A' and source_nature in ('1','2','3','4') and (valid_from is null or valid_from<=make_date($2,12,31)) and (valid_to is null or valid_to>=make_date($2,1,1))) as active,
+         source_nature as "sourceNature"
          from app.list_reference_accounting_accounts($1)`, [mapping.packageId, mapping.calendarYear]);
       const { rows: entryRows } = await cliente.query<{ accountId: string; centerId: string | null; kind: 'MAPPED' | 'NOT_APPLICABLE'; referenceCode: string | null; reason: string | null; authorId: string; reviewedBy: string | null }>(
         `select account_id as "accountId",center_id as "centerId",kind,reference_code as "referenceCode",reason,author_id as "authorId",reviewed_by as "reviewedBy"
          from app.company_reference_mapping_entry where mapping_id=$1 and active`, [mappingId]);
       const errors = validarPublicacaoReferencial({ packageId: mapping.packageId,
-        accounts: accountRows.map((item) => ({ ...item, normalBalance: item.normalBalance as 'DEBIT' | 'CREDIT' })),
+        accounts: accountRows,
         costCenters: centerRows, decisions: entryRows,
-        references: references.map((item) => ({ ...item, normalBalance: item.normalBalance as 'DEBIT' | 'CREDIT' })) });
+        references: references.map((item) => ({ ...item, sourceNature: item.sourceNature as '1' | '2' | '3' | '4' })) });
       if (errors.length > 0) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_INCOMPLETE,
         'A publicação foi bloqueada por pendências de cobertura ou compatibilidade.', [], { errors });
       const packageAccounts = await cliente.query<{ canonicalSha256: string }>(`select canonical_sha256 as "canonicalSha256" from app.list_reference_accounting_packages() where id=$1`, [mapping.packageId]);

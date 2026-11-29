@@ -1,0 +1,5 @@
+# Fonte oficial da F47
+
+`ecf-leiaute12-2026-09-24.xlsx` é a cópia bruta, sem edição, da [tabela dinâmica e dos planos referenciais da ECF, leiaute 12](https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecf/manuais-e-documentos-tecnicos/tabelas-dinamicas-e-planos-de-contas-referenciais-leiaute-12-atualizacao-28-05-2026). O portal identifica a revisão de 24/09/2026 e a cobertura de ano-calendário 2025 e situações especiais de 2026. SHA-256 do arquivo: `2a4c9688df7a86c1d9e4c179e8d0547c84b56746742ef7b6a73581fdff3b9ec7`.
+
+A migração `0117` extrai apenas as abas `P100A` e `P150A` (Lucro Presumido, PJ em Geral) e habilita somente o ano-calendário ordinário de 2025. Outros tipos de entidade e situações especiais não são inferidos da planilha. A coluna oficial `NATUREZA` guarda o código 1/2/3/4; ela classifica ativo, passivo, patrimônio líquido e resultado. Não representa saldo devedor/credor. A coluna `TIPO` distingue contas analíticas (`A`) e sintéticas (`S`). O script `curate-ecf-12.py` gera a migração com `openpyxl==3.1.5` e valida quantidade, códigos únicos e pais existentes antes de calcular o hash canônico.

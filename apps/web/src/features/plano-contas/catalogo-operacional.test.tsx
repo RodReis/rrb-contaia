@@ -78,7 +78,7 @@ describe('catálogo contábil operacional', () => {
       mappings: [{ id: 'mapping-1', calendarYear: 2025, taxRegime: 'LUCRO_PRESUMIDO', specialSituation: null, packageId: 'pkg-2025',
         applicability: 'APPLICABLE', status: 'DRAFT', version: null, revision: 2, canonicalSha256: null, createdAt: '2026-09-08T00:00:00Z', publishedAt: null }],
       eligibleAccounts: [{ id: 'account-1', code: '1.01', name: 'Caixa', nature: 'devedora', accountClass: 'ASSET', costCenterPolicy: 'FORBIDDEN', complete: true }],
-      referenceAccounts: [{ code: '1.01', description: 'Caixa', sourceNature: 'DEBIT', parentCode: null, validFrom: null, validTo: null, status: 'ACTIVE' }],
+      referenceAccounts: [{ code: '1.01', description: 'Caixa', sourceNature: '1', parentCode: null, validFrom: null, validTo: null, status: 'ACTIVE' }],
       draftDecisions: [],
     };
     ler.mockImplementation(async (path: string, options?: { method?: string }) => {
