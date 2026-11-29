@@ -54,6 +54,8 @@ export class PlanoReferencialService {
         classe_contabil as "accountClass",politica_centro_custo as "costCenterPolicy",
         (classe_contabil is not null and politica_centro_custo is not null) as complete
         from app.conta_contabil where empresa_id=$1 and tipo='analitica' and not arquivada order by codigo`, [empresaId]);
+      const { rows: centers } = await cliente.query(`select id,codigo as code,nome as name
+        from app.centro_custo where empresa_id=$1 and tipo='analitica' and not arquivada order by codigo`, [empresaId]);
       const selectedPackageId = applicability.packageId;
       const referenceAccounts = selectedPackageId === null ? [] : (await cliente.query(`select code,description,source_nature as "sourceNature",
         parent_code as "parentCode",valid_from as "validFrom",valid_to as "validTo",status
@@ -72,6 +74,7 @@ export class PlanoReferencialService {
         selectedPackageId: applicability.packageId,
         mappings,
         eligibleAccounts: accounts,
+        eligibleCenters: centers,
         referenceAccounts,
         draftDecisions: decisions,
         packages: packages.map(({ id, authority, sourceDocument, sourceUrl, layout, revision, coveredCalendarYears,

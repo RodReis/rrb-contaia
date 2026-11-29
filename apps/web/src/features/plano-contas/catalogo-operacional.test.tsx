@@ -45,7 +45,7 @@ describe('catálogo contábil operacional', () => {
     envolver(<CatalogoOperacional empresaId="empresa-1" somenteLeitura />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Plano referencial' }));
     expect(await screen.findByText('Cobertura oficial indeterminada')).toBeInTheDocument();
-    expect(screen.getByText(/não oferece pacote, rascunho ou publicação/u)).toBeInTheDocument();
+    expect(screen.getByText(/não oferece rascunho ou publicação/u)).toBeInTheDocument();
     await waitFor(() => expect(ler).toHaveBeenCalledWith('/empresas/empresa-1/plano-referencial?calendarYear=2025&taxRegime=LUCRO_PRESUMIDO'));
   });
 
@@ -68,7 +68,7 @@ describe('catálogo contábil operacional', () => {
     await waitFor(() => expect(ler).toHaveBeenCalledWith('/empresas/empresa-1/plano-referencial/rascunhos', expect.objectContaining({ method: 'POST' })));
   });
 
-  it('salva mapeamento-base do rascunho com revisão esperada', async () => {
+  it('salva vínculo-base e exceção por centro com revisão esperada', async () => {
     const consulta = {
       company: { id: 'empresa-1', name: 'Empresa', cnpj: '12345678000190' }, calendarYear: 2025,
       taxRegime: 'LUCRO_PRESUMIDO', specialSituation: null, applicability: 'APPLICABLE', selectedPackageId: 'pkg-2025',
@@ -78,6 +78,7 @@ describe('catálogo contábil operacional', () => {
       mappings: [{ id: 'mapping-1', calendarYear: 2025, taxRegime: 'LUCRO_PRESUMIDO', specialSituation: null, packageId: 'pkg-2025',
         applicability: 'APPLICABLE', status: 'DRAFT', version: null, revision: 2, canonicalSha256: null, createdAt: '2026-09-08T00:00:00Z', publishedAt: null }],
       eligibleAccounts: [{ id: 'account-1', code: '1.01', name: 'Caixa', nature: 'devedora', accountClass: 'ASSET', costCenterPolicy: 'FORBIDDEN', complete: true }],
+      eligibleCenters: [{ id: 'center-1', code: 'NORTE', name: 'Centro Norte' }],
       referenceAccounts: [{ code: '1.01', description: 'Caixa', sourceNature: '1', parentCode: null, validFrom: null, validTo: null, status: 'ACTIVE' }],
       draftDecisions: [],
     };
@@ -92,10 +93,18 @@ describe('catálogo contábil operacional', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Mapeada' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Referência da conta 1.01' }));
     fireEvent.click(await screen.findByRole('button', { name: /1\.01 · Caixa/u }));
+    fireEvent.click(screen.getByText('Exceções por centro (0)'));
+    fireEvent.click(screen.getByRole('button', { name: 'Adicionar exceção da conta 1.01' }));
+    fireEvent.click(await screen.findByRole('button', { name: /NORTE · Centro Norte/u }));
+    fireEvent.click(screen.getByRole('button', { name: 'Referência da conta 1.01 no centro NORTE' }));
+    fireEvent.click(await screen.findByRole('button', { name: /1\.01 · Caixa/u }));
     fireEvent.click(screen.getByRole('button', { name: 'Salvar decisões' }));
     await waitFor(() => expect(ler).toHaveBeenCalledWith('/empresas/empresa-1/plano-referencial/rascunhos/mapping-1/decisoes',
       expect.objectContaining({ method: 'PUT', body: expect.stringContaining('"expectedRevision":2') })));
     const payload = ler.mock.calls.find(([path, options]) => String(path).includes('/decisoes') && options?.method === 'PUT');
-    expect(JSON.parse(String(payload?.[1]?.body))).toMatchObject({ decisions: [{ accountCode: '1.01', referenceCode: '1.01', kind: 'MAPPED' }] });
+    expect(JSON.parse(String(payload?.[1]?.body))).toMatchObject({ decisions: [
+      { accountCode: '1.01', centerCode: 'NORTE', referenceCode: '1.01', kind: 'MAPPED' },
+      { accountCode: '1.01', centerCode: null, referenceCode: '1.01', kind: 'MAPPED' },
+    ] });
   });
 });

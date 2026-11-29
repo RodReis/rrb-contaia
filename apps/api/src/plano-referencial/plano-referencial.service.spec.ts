@@ -34,13 +34,13 @@ describe('PlanoReferencialService', () => {
     expect(mocks.query.mock.calls[2]?.[0]).toContain('DRAFT_DISCARDED');
   });
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     vi.mocked(comContextoHumano).mockImplementation(async (_pool, _contexto, executar) => executar({ query: mocks.query } as never));
   });
 
   it('retorna INDETERMINATE quando o catálogo oficial está vazio', async () => {
     mocks.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: 'company-1', name: 'Empresa', cnpj: '123' }] })
-      .mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+      .mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
     const service = new PlanoReferencialService({ instancia: {} } as never);
     const result = await service.consultar({ tenantId: 'tenant-1', usuarioId: 'user-1' }, 'company-1', 2025, 'LUCRO_PRESUMIDO', null);
     expect(result).toMatchObject({ applicability: 'INDETERMINATE', selectedPackageId: null, packages: [] });

@@ -31,6 +31,7 @@ const ConsultaSchema = z.object({
     discardedAt: z.string().nullable().optional() })),
   eligibleAccounts: z.array(z.object({ id: z.string(), code: z.string(), name: z.string(), nature: z.string(),
     accountClass: z.string().nullable(), costCenterPolicy: z.string().nullable(), complete: z.boolean() })),
+  eligibleCenters: z.array(z.object({ id: z.string(), code: z.string(), name: z.string() })).default([]),
   referenceAccounts: z.array(z.object({ code: z.string(), description: z.string(), sourceNature: z.string(),
     parentCode: z.string().nullable(), validFrom: z.string().nullable(), validTo: z.string().nullable(), status: z.string() })),
   draftDecisions: z.array(z.object({ accountCode: z.string(), centerCode: z.string().nullable(), kind: z.enum(['MAPPED', 'NOT_APPLICABLE']),
@@ -80,6 +81,30 @@ const ReferenciaPicker = ({ label, value, options, disabled, onChange }: {
   </Popover>;
 };
 
+const CentroPicker = ({ label, centers, disabled, onSelect }: {
+  label: string; centers: readonly { code: string; name: string }[]; disabled: boolean; onSelect: (code: string) => void;
+}) => {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const matches = centers.filter((center) => `${center.code} ${center.name}`.toLocaleLowerCase('pt-BR')
+    .includes(search.trim().toLocaleLowerCase('pt-BR'))).slice(0, 40);
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger asChild><Button type="button" variante="contorno" disabled={disabled} aria-label={label}>Adicionar exceção por centro</Button></PopoverTrigger>
+    <PopoverContent align="start" className="w-[min(25rem,calc(100vw-2rem))] p-sm">
+      <label className="grid gap-xs text-label-sm">Pesquisar centro
+        <input value={search} onChange={(event) => setSearch(event.target.value)} className="h-10 rounded-md border border-input bg-background px-sm text-body-sm" />
+      </label>
+      <ul className="mt-sm max-h-64 overflow-y-auto">{matches.map((center) => <li key={center.code}>
+        <button type="button" onClick={() => { onSelect(center.code); setOpen(false); }}
+          className="w-full rounded-sm p-sm text-left text-body-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <span className="font-mono">{center.code}</span> · {center.name}
+        </button></li>)}</ul>
+      {matches.length === 0 ? <p role="status" className="p-sm text-body-sm">Nenhum centro disponível.</p> : null}
+      {matches.length === 40 ? <p className="p-sm text-label-sm text-muted-foreground">Mostrando 40 resultados. Refine a busca.</p> : null}
+    </PopoverContent>
+  </Popover>;
+};
+
 const formatarHash = (hash: string): string => `${hash.slice(0, 12)}…${hash.slice(-8)}`;
 
 export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empresaId: string; somenteLeitura?: boolean }) => {
@@ -88,6 +113,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const [taxRegime, setTaxRegime] = useState<'LUCRO_PRESUMIDO' | 'SIMPLES_NACIONAL'>('LUCRO_PRESUMIDO');
   const [buscaConta, setBuscaConta] = useState('');
   const [versaoId, setVersaoId] = useState<string | null>(null);
+  const [edicaoExcecoes, setEdicaoExcecoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const [edicaoDecisoes, setEdicaoDecisoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const consulta = useQuery({
     queryKey: ['plano-referencial', empresaId, calendarYear, taxRegime],
@@ -110,6 +136,16 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
     return iniciais;
   }, [consulta.data?.draftDecisions]);
   const decisoes = edicaoDecisoes?.key === chaveRascunho ? edicaoDecisoes.values : decisoesRemotas;
+  const excecoesRemotas = useMemo(() => {
+    const iniciais: Record<string, DecisaoRascunho> = {};
+    for (const item of consulta.data?.draftDecisions ?? []) {
+      if (item.centerCode !== null) iniciais[`${item.accountCode}\u0000${item.centerCode}`] = {
+        kind: item.kind, referenceCode: item.referenceCode ?? '', reason: item.reason ?? '',
+      };
+    }
+    return iniciais;
+  }, [consulta.data?.draftDecisions]);
+  const excecoes = edicaoExcecoes?.key === chaveRascunho ? edicaoExcecoes.values : excecoesRemotas;
   const contasFiltradas = useMemo(() => (consulta.data?.eligibleAccounts ?? []).filter((item) =>
     `${item.code} ${item.name}`.toLocaleLowerCase('pt-BR').includes(buscaConta.trim().toLocaleLowerCase('pt-BR'))),
   [consulta.data?.eligibleAccounts, buscaConta]);
@@ -122,6 +158,16 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
     const atual = decisoes[codigo] ?? { kind: '' as const, referenceCode: '', reason: '' };
     setEdicaoDecisoes({ key: chaveRascunho, values: { ...decisoes, [codigo]: { ...atual, ...alteracao } } });
   };
+  const atualizarExcecao = (conta: string, centro: string, alteracao: Partial<DecisaoRascunho>) => {
+    const key = `${conta}\u0000${centro}`;
+    const atual = excecoes[key] ?? { kind: 'MAPPED' as const, referenceCode: '', reason: '' };
+    setEdicaoExcecoes({ key: chaveRascunho, values: { ...excecoes, [key]: { ...atual, ...alteracao } } });
+  };
+  const removerExcecao = (conta: string, centro: string) => {
+    const values = { ...excecoes };
+    delete values[`${conta}\u0000${centro}`];
+    setEdicaoExcecoes({ key: chaveRascunho, values });
+  };
 
   const invalidar = async () => cache.invalidateQueries({ queryKey: ['plano-referencial', empresaId] });
   const criarRascunho = useMutation({
@@ -133,11 +179,16 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const salvarDecisoes = useMutation({
     mutationFn: () => ler(`/empresas/${empresaId}/plano-referencial/rascunhos/${rascunho?.id}/decisoes`, { method: 'PUT',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: rascunho?.revision,
-        decisions: [...(consulta.data?.draftDecisions.filter((item) => item.centerCode !== null) ?? []),
+        decisions: [...Object.entries(excecoes).map(([key, item]) => {
+          const [accountCode, centerCode] = key.split('\u0000');
+          return { accountCode, centerCode, kind: item.kind,
+            referenceCode: item.kind === 'MAPPED' ? item.referenceCode || null : null,
+            reason: item.kind === 'NOT_APPLICABLE' ? item.reason || null : null };
+        }),
           ...Object.entries(decisoes).flatMap(([accountCode, item]) => item.kind === '' ? [] : [{ accountCode, centerCode: null,
           kind: item.kind, referenceCode: item.kind === 'MAPPED' ? item.referenceCode || null : null,
           reason: item.kind === 'NOT_APPLICABLE' ? item.reason || null : null }])] }) }),
-    onSuccess: async () => { setEdicaoDecisoes(null); toast.success('Decisões do rascunho salvas.'); await invalidar(); },
+    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); toast.success('Decisões do rascunho salvas.'); await invalidar(); },
     onError: () => toast.error('Não foi possível salvar. Atualize o rascunho e tente novamente.'),
   });
   const publicar = useMutation({
@@ -151,7 +202,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ expectedRevision: rascunho?.revision }),
     }),
-    onSuccess: async () => { setEdicaoDecisoes(null); toast.success('Rascunho descartado.'); await invalidar(); },
+    onSuccess: async () => { setEdicaoDecisoes(null); setEdicaoExcecoes(null); toast.success('Rascunho descartado.'); await invalidar(); },
     onError: () => toast.error('Não foi possível descartar. Recarregue o rascunho.'),
   });
 
@@ -179,7 +230,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
         <h4 className="text-title-md">Cobertura oficial indeterminada</h4>
         <span className="rounded-full border border-warning/50 px-sm py-1 text-label-sm">INDETERMINATE</span>
       </div>
-      <p className="max-w-3xl text-body-sm">O catálogo não contém o arquivo oficial da ECF leiaute 12, revisão de 07/09/2026, aprovado para esta cobertura. Sem o arquivo e seus hashes, o sistema não oferece pacote, rascunho ou publicação.</p>
+      <p className="max-w-3xl text-body-sm">Não há pacote oficial curado com cobertura comprovada para este exercício e esta situação. O sistema não oferece rascunho ou publicação sem essa cobertura.</p>
       {calendarYear === '2026' ? <p className="text-body-sm">O ano-calendário ordinário de 2026 permanece sem cobertura declarada.</p> : null}
       <a className="w-fit text-label-md text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href="https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecf" target="_blank" rel="noreferrer">Consultar a página oficial da ECF</a>
     </section> : null}
@@ -215,6 +266,9 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
               const refs = consulta.data?.referenceAccounts.filter((item) => item.sourceNature === natureza
                 && (item.validFrom === null || item.validFrom.slice(0, 4) <= calendarYear)
                 && (item.validTo === null || item.validTo.slice(0, 4) >= calendarYear)) ?? [];
+              const accountExceptions = Object.entries(excecoes).filter(([key]) => key.startsWith(`${account.code}\u0000`));
+              const unusedCenters = (consulta.data?.eligibleCenters ?? []).filter((center) =>
+                excecoes[`${account.code}\u0000${center.code}`] === undefined);
               return <article key={account.id} role="listitem" className="grid gap-sm rounded-md border border-border bg-card p-md tablet:grid-cols-[minmax(0,1fr)_12rem_minmax(0,1.2fr)]">
                 <div><p className="font-mono text-label-sm">{account.code}</p><h5 className="text-title-sm">{account.name}</h5>
                   <p className="text-body-sm text-muted-foreground">Natureza oficial {natureza ?? 'sem correspondência'} · {account.accountClass ?? 'sem classe'}</p>
@@ -234,6 +288,35 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
                       onChange={(event) => atualizarDecisao(account.code, { reason: event.target.value })}
                       placeholder="Justificativa obrigatória" className="h-10 w-full rounded-md border border-input bg-background px-sm text-body-sm" />
                   </label> : <p className="text-body-sm text-muted-foreground">Selecione uma decisão.</p>}</div>
+                <details className="border-t border-border pt-sm tablet:col-span-3">
+                  <summary className="cursor-pointer text-label-md">Exceções por centro ({accountExceptions.length})</summary>
+                  <div className="mt-sm grid gap-sm">
+                    {accountExceptions.map(([key, item]) => {
+                      const centerCode = key.slice(account.code.length + 1);
+                      return <div key={key} className="grid gap-sm rounded-md bg-muted p-sm tablet:grid-cols-[minmax(0,1fr)_12rem_minmax(0,1fr)_auto]">
+                        <p className="font-mono text-body-sm">{centerCode}</p>
+                        <Select rotulo={`Decisão da conta ${account.code} no centro ${centerCode}`}
+                          valor={item.kind || 'MAPPED'} disabled={somenteLeitura}
+                          onValorChange={(kind) => atualizarExcecao(account.code, centerCode, {
+                            kind: kind as DecisaoRascunho['kind'], referenceCode: '', reason: '',
+                          })}
+                          opcoes={[{ valor: 'MAPPED', rotulo: 'Mapeada' }, { valor: 'NOT_APPLICABLE', rotulo: 'Não aplicável' }]} />
+                        {item.kind === 'MAPPED' ? <ReferenciaPicker label={`Referência da conta ${account.code} no centro ${centerCode}`}
+                          value={item.referenceCode} options={refs} disabled={somenteLeitura}
+                          onChange={(value) => atualizarExcecao(account.code, centerCode, { referenceCode: value })} />
+                          : <label className="grid gap-xs text-label-md">Justificativa no centro {centerCode}
+                            <input value={item.reason} disabled={somenteLeitura}
+                              onChange={(event) => atualizarExcecao(account.code, centerCode, { reason: event.target.value })}
+                              className="h-10 rounded-md border border-input bg-background px-sm text-body-sm" />
+                          </label>}
+                        {!somenteLeitura ? <Button variante="contorno" onClick={() => removerExcecao(account.code, centerCode)}>Remover exceção</Button> : null}
+                      </div>;
+                    })}
+                    {!somenteLeitura ? <CentroPicker label={`Adicionar exceção da conta ${account.code}`} centers={unusedCenters}
+                      disabled={!account.complete || unusedCenters.length === 0}
+                      onSelect={(centerCode) => atualizarExcecao(account.code, centerCode, { kind: 'MAPPED', referenceCode: '', reason: '' })} /> : null}
+                  </div>
+                </details>
               </article>;
             })}
         </div>
