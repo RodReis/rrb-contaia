@@ -21,8 +21,18 @@ export interface PacoteReferencial {
   readonly id: string;
   readonly status: EstadoPacoteReferencial;
   readonly calendarYears: readonly number[];
-  readonly specialSituations: readonly { readonly year: number; readonly code: string }[];
+  readonly specialSituations: readonly {
+    readonly year: number; readonly code: string;
+    readonly validFrom?: string; readonly validTo?: string;
+    readonly periodEndRule?: 'EVENT_DATE';
+  }[];
 }
+
+const isCivilDate = (value: string | null | undefined): value is string => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
 
 export interface ContaReferencialDaEmpresa {
   readonly id: string;
@@ -65,12 +75,24 @@ export const avaliarAplicabilidadeReferencial = (input: {
   readonly regime: RegimeReferencial;
   readonly year: number;
   readonly situation: string | null;
+  readonly periodStart?: string | null | undefined;
+  readonly periodEnd?: string | null | undefined;
+  readonly eventDate?: string | null | undefined;
   readonly packages: readonly PacoteReferencial[];
 }): { readonly status: AplicabilidadeReferencial; readonly packageId: string | null } => {
   const matched = input.packages.filter((item) => item.status === 'AVAILABLE'
     && (input.situation === null
       ? item.calendarYears.includes(input.year)
-      : item.specialSituations.some((covered) => covered.year === input.year && covered.code === input.situation)));
+      : item.specialSituations.some((covered) => {
+        if (covered.year !== input.year || covered.code !== input.situation
+          || covered.validFrom === undefined || covered.validTo === undefined
+          || covered.periodEndRule !== 'EVENT_DATE'
+          || !isCivilDate(input.periodStart) || !isCivilDate(input.periodEnd) || !isCivilDate(input.eventDate)) return false;
+        return input.periodStart.startsWith(`${input.year}-`) && input.periodEnd.startsWith(`${input.year}-`)
+          && input.eventDate.startsWith(`${input.year}-`)
+          && input.periodStart >= covered.validFrom && input.periodStart <= input.periodEnd
+          && input.periodEnd <= covered.validTo && input.periodEnd === input.eventDate;
+      })));
   if (matched.length !== 1) return { status: 'INDETERMINATE', packageId: null };
   return {
     status: input.regime === 'SIMPLES_NACIONAL' ? 'OPTIONAL' : 'APPLICABLE',
@@ -96,6 +118,9 @@ export const hashMapeamentoReferencial = (input: {
   readonly calendarYear: number;
   readonly taxRegime: RegimeReferencial;
   readonly specialSituation: string | null;
+  readonly periodStart?: string | null;
+  readonly periodEnd?: string | null;
+  readonly eventDate?: string | null;
   readonly decisions: readonly DecisaoReferencial[];
   readonly centerCodes: readonly { readonly id: string; readonly code: string }[];
 }): string => {
@@ -105,7 +130,10 @@ export const hashMapeamentoReferencial = (input: {
     ({ accountId, centerId, kind, referenceCode, reason }));
   const centers = [...input.centerCodes].sort((a, b) => order(a.id, b.id));
   const canonical = JSON.stringify({ packageId: input.packageId, packageCanonicalSha256: input.packageCanonicalSha256,
-    calendarYear: input.calendarYear, taxRegime: input.taxRegime, specialSituation: input.specialSituation, decisions, centers });
+    calendarYear: input.calendarYear, taxRegime: input.taxRegime, specialSituation: input.specialSituation,
+    ...(input.specialSituation === null ? {} : {
+      periodStart: input.periodStart, periodEnd: input.periodEnd, eventDate: input.eventDate,
+    }), decisions, centers });
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 };
 

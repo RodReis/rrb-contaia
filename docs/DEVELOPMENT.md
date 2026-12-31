@@ -140,6 +140,20 @@ Enquanto o fatiamento em MVP/SPEC não existir, esta tabela fica vazia — **ela
 
 ## 3. Passos por card
 
+### Card #61 — `[MVP2][SPEC-047][F47]` Plano referencial contábil por empresa (PR #170)
+
+Retomada em 31/12/2026, a partir do head `52105ba`; worktree isolada, sem alterar o checkout da F18.
+
+- [ ] Corrigir a formatação do histórico com teste de regressão.
+- [ ] Curar a cobertura oficial de situações especiais de 2026 por tipo e período, sem habilitar 2026 ordinário.
+- [ ] Completar seleção do recorte, filtros e comparação imutável entre versões na interface existente.
+- [ ] Ampliar testes de domínio, DTO, banco, concorrência, estados de tela e E2E.
+- [ ] Executar lint, typecheck, build e categorias obrigatórias no ambiente local; vincular relatórios à SPEC-047.
+- [ ] Autorrevisar, aplicar revisão visual/polimento equivalentes às skills indisponíveis, atualizar a mesma PR.
+- [ ] Obter CI verde, confirmar merge e publicar encerramento antes de `proplan:done`.
+
+Impedimento previamente registrado: a execução `46324055516` do GitHub Actions não iniciou jobs por bloqueio de cobrança da conta. Não é evidência de falha de teste, nem de aprovação.
+
 Detalhamento operacional de cada card em execução. Passo concluído fica marcado, com o PR que o entregou.
 
 ### Card #20 — `[MVP1][SPEC-018][F18]` Parse e persistência de XML, hash e IBS/CBS

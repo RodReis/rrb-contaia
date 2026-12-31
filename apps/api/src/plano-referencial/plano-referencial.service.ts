@@ -7,10 +7,12 @@ import type { PoolClient } from 'pg';
 import { PoolDoBanco } from '../banco/pool.provider';
 
 type Ator = Readonly<{ tenantId: string; usuarioId: string }>;
-type SituacaoEspecial = Readonly<{ year: number; code: string }>;
+type ReferencePeriod = Readonly<{
+  periodStart?: string | null | undefined; periodEnd?: string | null | undefined; eventDate?: string | null | undefined;
+}>;
 type LinhaPacote = Readonly<{
   id: string; authority: string; sourceDocument: string; sourceUrl: string; layout: string; revision: string;
-  coveredCalendarYears: number[]; coveredSpecialSituations: SituacaoEspecial[]; downloadedAt: Date;
+  coveredCalendarYears: number[]; coveredSpecialSituations: PacoteReferencial['specialSituations']; downloadedAt: Date;
   sourceSha256: string; canonicalSha256: string; status: PacoteReferencial['status'];
 }>;
 type DecisaoEntrada = Readonly<{ accountCode: string; centerCode: string | null; kind: 'MAPPED' | 'NOT_APPLICABLE'; referenceCode: string | null; reason: string | null }>;
@@ -33,11 +35,12 @@ export class PlanoReferencialService {
     return rows;
   }
 
-  consultar(ator: Ator, empresaId: string, calendarYear: number, taxRegime: RegimeReferencial, specialSituation: string | null) {
+  consultar(ator: Ator, empresaId: string, calendarYear: number, taxRegime: RegimeReferencial,
+    specialSituation: string | null, period: ReferencePeriod = {}) {
     return this.contexto(ator, async (cliente) => {
       const packages = await this.pacotes(cliente);
       const applicability = avaliarAplicabilidadeReferencial({
-        regime: taxRegime, year: calendarYear, situation: specialSituation,
+        regime: taxRegime, year: calendarYear, situation: specialSituation, ...period,
         packages: packages.map(({ id, status, coveredCalendarYears, coveredSpecialSituations }) => ({
           id, status, calendarYears: coveredCalendarYears,
           specialSituations: coveredSpecialSituations,
@@ -48,12 +51,15 @@ export class PlanoReferencialService {
         `select e.id,e.nome_fantasia as name,e.cnpj from app.empresa e where e.id=$1`, [empresaId]);
       if (companies[0] === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.EMPRESA_NAO_ENCONTRADA, 'Empresa não encontrada.');
       const { rows: mappings } = await cliente.query(`select id,calendar_year as "calendarYear",tax_regime as "taxRegime",
-        special_situation as "specialSituation",package_id as "packageId",applicability,status,version,revision,
+        special_situation as "specialSituation",period_start::text as "periodStart",period_end::text as "periodEnd",
+        event_date::text as "eventDate",package_id as "packageId",applicability,status,version,revision,
         canonical_sha256 as "canonicalSha256",created_at as "createdAt",published_at as "publishedAt",
         discarded_at as "discardedAt"
         from app.company_reference_mapping where company_id=$1 and calendar_year=$2 and tax_regime=$3
-          and special_situation is not distinct from $4 order by version desc nulls first,created_at desc`,
-      [empresaId, calendarYear, taxRegime, specialSituation]);
+          and special_situation is not distinct from $4
+          and period_start is not distinct from $5::date and period_end is not distinct from $6::date
+          and event_date is not distinct from $7::date order by version desc nulls first,created_at desc`,
+      [empresaId, calendarYear, taxRegime, specialSituation, period.periodStart ?? null, period.periodEnd ?? null, period.eventDate ?? null]);
       const { rows: accounts } = await cliente.query(`select id,codigo as code,nome as name,natureza as nature,
         classe_contabil as "accountClass",politica_centro_custo as "costCenterPolicy",
         (classe_contabil is not null and politica_centro_custo is not null) as complete
@@ -74,6 +80,7 @@ export class PlanoReferencialService {
         where e.mapping_id=$1 and e.active order by a.codigo,c.codigo`, [draft.id])).rows;
       return {
         company: companies[0], calendarYear, taxRegime, specialSituation,
+        periodStart: period.periodStart ?? null, periodEnd: period.periodEnd ?? null, eventDate: period.eventDate ?? null,
         applicability: applicability.status,
         selectedPackageId: applicability.packageId,
         mappings,
@@ -94,6 +101,7 @@ export class PlanoReferencialService {
     return this.contexto(ator, async (cliente) => {
       const { rows: mappings } = await cliente.query(`select m.id,m.calendar_year as "calendarYear",
         m.tax_regime as "taxRegime",m.special_situation as "specialSituation",m.package_id as "packageId",
+        m.period_start::text as "periodStart",m.period_end::text as "periodEnd",m.event_date::text as "eventDate",
         m.package_sha256 as "packageSha256",m.applicability,m.status,m.version,m.revision,
         m.canonical_sha256 as "canonicalSha256",m.created_at as "createdAt",m.published_at as "publishedAt",
         m.discarded_at as "discardedAt",
@@ -139,6 +147,7 @@ export class PlanoReferencialService {
 
   criarRascunho(ator: Ator, companyId: string, input: Readonly<{
     calendarYear: number; taxRegime: RegimeReferencial; specialSituation: string | null; packageId: string;
+    periodStart?: string | null | undefined; periodEnd?: string | null | undefined; eventDate?: string | null | undefined;
   }>, correlationId: string) {
     return this.contexto(ator, async (cliente) => {
       const { rows: companies } = await cliente.query(`select id from app.empresa where id=$1 for update`, [companyId]);
@@ -149,6 +158,7 @@ export class PlanoReferencialService {
       if (selected.status === 'REVOKED') throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_PACKAGE_REVOKED, 'Pacote referencial revogado.');
       const applicability = avaliarAplicabilidadeReferencial({
         regime: input.taxRegime, year: input.calendarYear, situation: input.specialSituation,
+        periodStart: input.periodStart, periodEnd: input.periodEnd, eventDate: input.eventDate,
         packages: packages.map(({ id, status, coveredCalendarYears, coveredSpecialSituations }) => ({
           id, status, calendarYears: coveredCalendarYears, specialSituations: coveredSpecialSituations,
         })),
@@ -160,10 +170,12 @@ export class PlanoReferencialService {
         throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_PACKAGE_NOT_APPLICABLE, 'O pacote não cobre esta configuração.');
       }
       const { rows } = await cliente.query<{ id: string; revision: number }>(`insert into app.company_reference_mapping
-        (tenant_id,company_id,calendar_year,tax_regime,special_situation,package_id,applicability,status,package_sha256,created_by,correlation_id)
-        values($1,$2,$3,$4,$5,$6,$7,'DRAFT',$8,$9,$10) returning id,revision`,
+        (tenant_id,company_id,calendar_year,tax_regime,special_situation,package_id,applicability,status,package_sha256,created_by,correlation_id,
+         period_start,period_end,event_date)
+        values($1,$2,$3,$4,$5,$6,$7,'DRAFT',$8,$9,$10,$11,$12,$13) returning id,revision`,
       [ator.tenantId, companyId, input.calendarYear, input.taxRegime, input.specialSituation, input.packageId,
-        applicability.status, selected.canonicalSha256, ator.usuarioId, correlationId]);
+        applicability.status, selected.canonicalSha256, ator.usuarioId, correlationId,
+        input.periodStart ?? null, input.periodEnd ?? null, input.eventDate ?? null]);
       const mapping = rows[0];
       if (mapping === undefined) throw new Error('REFERENCE_MAPPING_DRAFT_INSERT_FAILED');
       await cliente.query(`insert into app.company_reference_mapping_event
@@ -487,9 +499,11 @@ export class PlanoReferencialService {
   validar(ator: Ator, companyId: string, mappingId: string, expectedRevision: number, correlationId: string) {
     return this.contexto(ator, async (cliente) => {
       const mapping = (await cliente.query<{ packageId: string; packageSha256: string; calendarYear: number;
-        taxRegime: RegimeReferencial; specialSituation: string | null; revision: number;
+        taxRegime: RegimeReferencial; specialSituation: string | null; periodStart: string | null; periodEnd: string | null;
+        eventDate: string | null; revision: number;
         status: string; discardedAt: Date | null }>(`select package_id as "packageId",package_sha256 as "packageSha256",
         calendar_year as "calendarYear",tax_regime as "taxRegime",special_situation as "specialSituation",
+        period_start::text as "periodStart",period_end::text as "periodEnd",event_date::text as "eventDate",
         revision,status,discarded_at as "discardedAt" from app.company_reference_mapping
         where id=$1 and company_id=$2 for update`, [mappingId, companyId])).rows[0];
       if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Rascunho não encontrado.');
@@ -499,7 +513,8 @@ export class PlanoReferencialService {
       const packages = await this.pacotes(cliente);
       const selected = packages.find((item) => item.id === mapping.packageId);
       const applicability = avaliarAplicabilidadeReferencial({ regime: mapping.taxRegime, year: mapping.calendarYear,
-        situation: mapping.specialSituation, packages: packages.map(({ id, status, coveredCalendarYears, coveredSpecialSituations }) => ({
+        situation: mapping.specialSituation, periodStart: mapping.periodStart, periodEnd: mapping.periodEnd,
+        eventDate: mapping.eventDate, packages: packages.map(({ id, status, coveredCalendarYears, coveredSpecialSituations }) => ({
           id, status, calendarYears: coveredCalendarYears, specialSituations: coveredSpecialSituations,
         })) });
       const packageError = selected?.status === 'AVAILABLE' && selected.canonicalSha256 === mapping.packageSha256
@@ -520,9 +535,11 @@ export class PlanoReferencialService {
 
   publicar(ator: Ator, companyId: string, mappingId: string, expectedRevision: number, correlationId: string) {
     return this.contexto(ator, async (cliente) => {
-      const { rows: mappings } = await cliente.query<{ id: string; packageId: string; packageSha256: string; calendarYear: number; taxRegime: RegimeReferencial; specialSituation: string | null; revision: number; status: string; discardedAt: Date | null }>(
+      const { rows: mappings } = await cliente.query<{ id: string; packageId: string; packageSha256: string; calendarYear: number; taxRegime: RegimeReferencial; specialSituation: string | null;
+        periodStart: string | null; periodEnd: string | null; eventDate: string | null; revision: number; status: string; discardedAt: Date | null }>(
         `select id,package_id as "packageId",package_sha256 as "packageSha256",calendar_year as "calendarYear",tax_regime as "taxRegime",
-         special_situation as "specialSituation",revision,status,discarded_at as "discardedAt"
+         special_situation as "specialSituation",period_start::text as "periodStart",period_end::text as "periodEnd",
+         event_date::text as "eventDate",revision,status,discarded_at as "discardedAt"
          from app.company_reference_mapping where id=$1 and company_id=$2 for update`, [mappingId, companyId]);
       const mapping = mappings[0];
       if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Rascunho referencial não encontrado.');
@@ -535,7 +552,8 @@ export class PlanoReferencialService {
       if (sourcePackage.status !== 'AVAILABLE') throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_PACKAGE_REVOKED, 'Pacote sem disponibilidade para nova publicação.');
       if (sourcePackage.canonicalSha256 !== mapping.packageSha256) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_PACKAGE_NOT_APPLICABLE, 'O hash do pacote diverge do rascunho.');
       const applicability = avaliarAplicabilidadeReferencial({ regime: mapping.taxRegime, year: mapping.calendarYear,
-        situation: mapping.specialSituation, packages: packages.map(({ id, status, coveredCalendarYears, coveredSpecialSituations }) => ({
+        situation: mapping.specialSituation, periodStart: mapping.periodStart, periodEnd: mapping.periodEnd,
+        eventDate: mapping.eventDate, packages: packages.map(({ id, status, coveredCalendarYears, coveredSpecialSituations }) => ({
           id, status, calendarYears: coveredCalendarYears, specialSituations: coveredSpecialSituations,
         })) });
       if (applicability.status === 'INDETERMINATE' || applicability.packageId !== mapping.packageId) {
@@ -552,6 +570,7 @@ export class PlanoReferencialService {
       const centerCodes = centerRows.filter((item) => centerIds.includes(item.id)).map((item) => ({ id: item.id, code: item.code }));
       const canonicalSha256 = hashMapeamentoReferencial({ packageId: mapping.packageId, packageCanonicalSha256,
         calendarYear: mapping.calendarYear, taxRegime: mapping.taxRegime, specialSituation: mapping.specialSituation,
+        periodStart: mapping.periodStart, periodEnd: mapping.periodEnd, eventDate: mapping.eventDate,
         decisions: entryRows, centerCodes });
       await cliente.query(`select pg_advisory_xact_lock(hashtextextended($1,0))`,
         [`${ator.tenantId}/${companyId}/${mapping.calendarYear}`]);

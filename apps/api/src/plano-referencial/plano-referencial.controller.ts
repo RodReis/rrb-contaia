@@ -20,7 +20,7 @@ export class PlanoReferencialController {
   consultar(@Req() req: RequisicaoAutenticada, @Param('empresaId') empresaId: string, @Query() query: unknown) {
     const filtro = analisar(consultaPlanoReferencialSchema, query);
     return this.plano.consultar({ tenantId: tenantDa(req), usuarioId: autorDa(req).usuarioId }, empresaId,
-      filtro.calendarYear, filtro.taxRegime, filtro.specialSituation ?? null);
+      filtro.calendarYear, filtro.taxRegime, filtro.specialSituation ?? null, filtro);
   }
 
   @Get('versoes/:mappingId')

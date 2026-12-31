@@ -5,17 +5,21 @@ import { useId, useMemo, useState } from 'react';
 import { z } from 'zod';
 import { toast } from 'sonner';
 import { naturezaReferencialDaClasse } from '@contaia/domain';
+import { useSearchParams } from 'next/navigation';
 
 import { Select } from '@/components/ui/select';
+import { Campo } from '@/components/ui/campo';
 import { Button } from '@/components/ui/button';
 import { ConfirmacaoDeAcao } from '@/components/ui/confirmacao-de-acao';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ler } from '../importacao/api';
+import { compareReferenceDecisions, formatReferenceInstant } from './presentation';
 
 const PacoteSchema = z.object({
   id: z.string(), authority: z.string(), sourceDocument: z.string(), sourceUrl: z.string(), layout: z.string(), revision: z.string(),
   coveredCalendarYears: z.array(z.number()),
-  coveredSpecialSituations: z.array(z.object({ year: z.number(), code: z.string() })),
+  coveredSpecialSituations: z.array(z.object({ year: z.number(), code: z.string(),
+    validFrom: z.string().optional(), validTo: z.string().optional(), periodEndRule: z.string().optional() })),
   downloadedAt: z.string(), sourceSha256: z.string(), canonicalSha256: z.string(),
   status: z.enum(['AVAILABLE', 'SUPERSEDED', 'REVOKED', 'UNAVAILABLE']),
 });
@@ -140,25 +144,62 @@ const rotuloErro = (code: string): string => ({
   REFERENCE_ACCOUNT_NATURE_MISMATCH: 'Natureza contábil incompatível com a referência.',
   REFERENCE_PACKAGE_NOT_APPLICABLE: 'Pacote oficial sem cobertura comprovada para este exercício.',
 })[code] ?? `Impedimento ${code}.`;
-const dataLocal = (value: string): string => new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short',
-  timeStyle: 'medium', timeZone: 'America/Sao_Paulo', timeZoneName: 'short' }).format(new Date(value));
+const specialSituations = [
+  { valor: 'NORMAL', rotulo: 'Exercício ordinário' },
+  { valor: '1', rotulo: 'Extinção' }, { valor: '2', rotulo: 'Fusão' },
+  { valor: '3', rotulo: 'Incorporação · incorporada' }, { valor: '4', rotulo: 'Incorporação · incorporadora' },
+  { valor: '5', rotulo: 'Cisão total' }, { valor: '6', rotulo: 'Cisão parcial' },
+  { valor: '7', rotulo: 'Mudança de qualificação · cobertura não comprovada' },
+  { valor: '8', rotulo: 'Desenquadramento de imune/isenta · cobertura não comprovada' },
+  { valor: '9', rotulo: 'Inclusão no Simples · cobertura não comprovada' },
+];
+const civilDateFromInput = (value: string): string | null => {
+  if (!/^\d{2}\/\d{2}\/\d{4}$/u.test(value)) return null;
+  const [day, month, year] = value.split('/');
+  const iso = `${year}-${month}-${day}`;
+  return z.iso.date().safeParse(iso).success ? iso : null;
+};
+const maskCivilDate = (value: string): string => value.replace(/\D/gu, '').slice(0, 8)
+  .replace(/^(\d{2})(\d)/u, '$1/$2').replace(/^(\d{2}\/\d{2})(\d)/u, '$1/$2');
+const describeDecision = (entry: { kind: string; referenceCode: string | null; reason: string | null } | null): string =>
+  entry === null ? 'Sem decisão' : entry.kind === 'MAPPED' ? `Mapeada: ${entry.referenceCode ?? '—'}` : `Não aplicável: ${entry.reason ?? '—'}`;
 
 export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empresaId: string; somenteLeitura?: boolean }) => {
   const cache = useQueryClient();
   const arquivoCsvId = useId();
-  const [calendarYear, setCalendarYear] = useState('2025');
-  const [taxRegime, setTaxRegime] = useState<'LUCRO_PRESUMIDO' | 'SIMPLES_NACIONAL'>('LUCRO_PRESUMIDO');
-  const [buscaConta, setBuscaConta] = useState('');
+  const params = useSearchParams();
+  const calendarYear = params.get('referencialExercicio') === '2026' ? '2026' : '2025';
+  const taxRegime = params.get('referencialRegime') === 'SIMPLES_NACIONAL' ? 'SIMPLES_NACIONAL' : 'LUCRO_PRESUMIDO';
+  const specialSituation = params.get('referencialSituacao') ?? 'NORMAL';
+  const buscaConta = params.get('referencialBusca') ?? '';
+  const accountClass = params.get('referencialClasse') ?? 'ALL';
+  const coverageFilter = params.get('referencialCobertura') ?? 'ALL';
+  const centerFilter = params.get('referencialCentro') ?? 'ALL';
+  const periodStart = civilDateFromInput(params.get('referencialInicio') ?? '');
+  const periodEnd = civilDateFromInput(params.get('referencialFim') ?? '');
+  const eventDate = civilDateFromInput(params.get('referencialEvento') ?? '');
+  const periodReady = specialSituation === 'NORMAL' || (periodStart !== null && periodEnd !== null && eventDate !== null);
+  const updateFilter = (name: string, value: string) => {
+    const next = new URLSearchParams(params.toString());
+    if (value === '') next.delete(name); else next.set(name, value);
+    window.history.replaceState(null, '', `?${next.toString()}`);
+  };
   const [versaoId, setVersaoId] = useState<string | null>(null);
+  const [comparisonId, setComparisonId] = useState<string | null>(null);
   const [arquivoCsv, setArquivoCsv] = useState<File | null>(null);
   const [previaCsv, setPreviaCsv] = useState<z.infer<typeof PreviaCsvSchema> | null>(null);
   const [validacao, setValidacao] = useState<z.infer<typeof ValidacaoSchema> | null>(null);
   const [edicaoExcecoes, setEdicaoExcecoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const [edicaoDecisoes, setEdicaoDecisoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const consulta = useQuery({
-    queryKey: ['plano-referencial', empresaId, calendarYear, taxRegime],
+    queryKey: ['plano-referencial', empresaId, calendarYear, taxRegime, specialSituation, periodStart, periodEnd, eventDate],
+    enabled: periodReady,
     queryFn: async () => {
       const params = new URLSearchParams({ calendarYear, taxRegime });
+      if (specialSituation !== 'NORMAL' && periodStart !== null && periodEnd !== null && eventDate !== null) {
+        params.set('specialSituation', specialSituation);
+        params.set('periodStart', periodStart); params.set('periodEnd', periodEnd); params.set('eventDate', eventDate);
+      }
       return ConsultaSchema.parse(await ler(`/empresas/${empresaId}/plano-referencial?${params.toString()}`));
     },
   });
@@ -167,6 +208,8 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const rascunho = consulta.data?.mappings.find((item) => item.status === 'DRAFT' && !item.discardedAt);
   const versao = useQuery({ queryKey: ['plano-referencial-versao', empresaId, versaoId], enabled: versaoId !== null,
     queryFn: async () => VersaoSchema.parse(await ler(`/empresas/${empresaId}/plano-referencial/versoes/${versaoId}`)) });
+  const comparison = useQuery({ queryKey: ['plano-referencial-versao', empresaId, comparisonId], enabled: comparisonId !== null,
+    queryFn: async () => VersaoSchema.parse(await ler(`/empresas/${empresaId}/plano-referencial/versoes/${comparisonId}`)) });
   const chaveRascunho = `${rascunho?.id ?? ''}:${rascunho?.revision ?? ''}`;
   const decisoesRemotas = useMemo(() => {
     const iniciais: Record<string, DecisaoRascunho> = {};
@@ -186,9 +229,13 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
     return iniciais;
   }, [consulta.data?.draftDecisions]);
   const excecoes = edicaoExcecoes?.key === chaveRascunho ? edicaoExcecoes.values : excecoesRemotas;
-  const contasFiltradas = useMemo(() => (consulta.data?.eligibleAccounts ?? []).filter((item) =>
-    `${item.code} ${item.name}`.toLocaleLowerCase('pt-BR').includes(buscaConta.trim().toLocaleLowerCase('pt-BR'))),
-  [consulta.data?.eligibleAccounts, buscaConta]);
+  const contasFiltradas = (consulta.data?.eligibleAccounts ?? []).filter((item) => {
+    const decision = decisoes[item.code];
+    return `${item.code} ${item.name}`.toLocaleLowerCase('pt-BR').includes(buscaConta.trim().toLocaleLowerCase('pt-BR'))
+      && (accountClass === 'ALL' || item.accountClass === accountClass)
+      && (coverageFilter === 'ALL' || (coverageFilter === 'PENDING' ? !decision?.kind : decision?.kind === coverageFilter))
+      && (centerFilter === 'ALL' || excecoes[`${item.code}\u0000${centerFilter}`] !== undefined);
+  });
   const totalContas = consulta.data?.eligibleAccounts.length ?? 0;
   const decisoesCompletas = Object.values(decisoes).filter((item) => item.kind === 'MAPPED'
     ? item.referenceCode !== '' : item.kind === 'NOT_APPLICABLE' && item.reason.trim() !== '').length;
@@ -215,7 +262,10 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const invalidar = async () => cache.invalidateQueries({ queryKey: ['plano-referencial', empresaId] });
   const criarRascunho = useMutation({
     mutationFn: () => ler(`/empresas/${empresaId}/plano-referencial/rascunhos`, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ calendarYear: Number(calendarYear), taxRegime, specialSituation: null, packageId: consulta.data?.selectedPackageId }) }),
+      body: JSON.stringify({ calendarYear: Number(calendarYear), taxRegime,
+        specialSituation: specialSituation === 'NORMAL' ? null : specialSituation,
+        ...(specialSituation === 'NORMAL' ? {} : { periodStart, periodEnd, eventDate }),
+        packageId: consulta.data?.selectedPackageId }) }),
     onSuccess: async () => { toast.success('Rascunho referencial criado.'); await invalidar(); },
     onError: () => toast.error('Não foi possível criar o rascunho referencial.'),
   });
@@ -289,15 +339,27 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
     </header>
 
     <div className="grid gap-md rounded-lg border border-border bg-card p-md tablet:grid-cols-2">
-      <Select rotulo="Exercício civil" valor={calendarYear} onValorChange={setCalendarYear} opcoes={[
+      <Select rotulo="Exercício civil" valor={calendarYear} onValorChange={(value) => updateFilter('referencialExercicio', value)} opcoes={[
         { valor: '2025', rotulo: '2025' }, { valor: '2026', rotulo: '2026' },
       ]} />
-      <Select rotulo="Regime tributário" valor={taxRegime} onValorChange={(value) => setTaxRegime(value as typeof taxRegime)} opcoes={[
+      <Select rotulo="Regime tributário" valor={taxRegime} onValorChange={(value) => updateFilter('referencialRegime', value)} opcoes={[
         { valor: 'LUCRO_PRESUMIDO', rotulo: 'Lucro Presumido' }, { valor: 'SIMPLES_NACIONAL', rotulo: 'Simples Nacional · configuração opcional' },
       ]} />
+      <Select rotulo="Situação do exercício" valor={specialSituation}
+        onValorChange={(value) => updateFilter('referencialSituacao', value)} opcoes={specialSituations} />
+      {specialSituation !== 'NORMAL' ? <>
+        <Campo rotulo="Início do período" placeholder="DD/MM/AAAA" inputMode="numeric"
+          value={params.get('referencialInicio') ?? ''} onValorChange={(value) => updateFilter('referencialInicio', maskCivilDate(value))} />
+        <Campo rotulo="Fim do período" placeholder="DD/MM/AAAA" inputMode="numeric"
+          value={params.get('referencialFim') ?? ''} onValorChange={(value) => updateFilter('referencialFim', maskCivilDate(value))} />
+        <Campo rotulo="Data do evento" placeholder="DD/MM/AAAA" inputMode="numeric"
+          value={params.get('referencialEvento') ?? ''} onValorChange={(value) => updateFilter('referencialEvento', maskCivilDate(value))} />
+        <p className="text-body-sm text-muted-foreground tablet:col-span-2">Informe datas civis válidas do exercício. Nos tipos com cobertura comprovada, o fim coincide com o evento. Nenhuma obrigação fiscal é inferida.</p>
+      </> : null}
     </div>
 
-    {consulta.isPending ? <p role="status" className="rounded-md border border-border p-md text-body-sm text-muted-foreground">Consultando a cobertura oficial…</p> : null}
+    {!periodReady ? <p role="status" className="text-body-sm">Preencha as três datas no formato DD/MM/AAAA para consultar a cobertura.</p> : null}
+    {consulta.isPending && periodReady ? <p role="status" className="rounded-md border border-border p-md text-body-sm text-muted-foreground">Consultando a cobertura oficial…</p> : null}
     {consulta.isError ? <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-md text-body-sm">Falha ao consultar o catálogo referencial. Tente novamente.</p> : null}
 
     {consulta.data?.applicability === 'INDETERMINATE' ? <section role="status" className="grid gap-sm rounded-lg border border-warning/50 bg-warning/5 p-lg">
@@ -306,12 +368,13 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
         <span className="rounded-full border border-warning/50 px-sm py-1 text-label-sm">INDETERMINATE</span>
       </div>
       <p className="max-w-3xl text-body-sm">Não há pacote oficial curado com cobertura comprovada para este exercício e esta situação. O sistema não oferece rascunho ou publicação sem essa cobertura.</p>
-      {calendarYear === '2026' ? <p className="text-body-sm">O ano-calendário ordinário de 2026 permanece sem cobertura declarada.</p> : null}
+      {calendarYear === '2026' && specialSituation === 'NORMAL' ? <p className="text-body-sm">O ano-calendário ordinário de 2026 permanece sem cobertura declarada.</p> : null}
       <a className="w-fit text-label-md text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href="https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecf" target="_blank" rel="noreferrer">Consultar a página oficial da ECF</a>
     </section> : null}
 
     {consulta.data?.applicability !== 'INDETERMINATE' && pacote ? <>
       <section className="grid gap-md rounded-lg border border-border bg-card p-lg">
+        {taxRegime === 'SIMPLES_NACIONAL' ? <p role="status" className="text-body-sm">Configuração opcional para o Simples Nacional. Este cadastro não declara obrigação de ECD ou ECF.</p> : null}
         <div className="flex flex-wrap items-start justify-between gap-sm">
           <div><h4 className="text-title-md">Pacote aplicável</h4><p className="mt-xs text-body-sm text-muted-foreground">{pacote.authority} · {pacote.sourceDocument}</p></div>
           <span className="rounded-full border border-success/50 px-sm py-1 text-label-sm">{consulta.data?.applicability === 'OPTIONAL' ? 'Configuração opcional' : 'Cobertura disponível'}</span>
@@ -327,8 +390,22 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       {rascunho !== undefined ? <section aria-labelledby="decisoes-referenciais" className="grid gap-md">
         <div className="flex flex-wrap items-end justify-between gap-sm">
           <div><h4 id="decisoes-referenciais" className="text-title-md">Mapeamento-base</h4><p className="text-body-sm text-muted-foreground">Rascunho · revisão {rascunho.revision}</p></div>
-          <label className="grid gap-xs text-label-sm">Filtrar contas<input value={buscaConta} onChange={(event) => setBuscaConta(event.target.value)} className="h-10 rounded-md border border-input bg-background px-sm text-body-sm" /></label>
+          <label className="grid gap-xs text-label-sm">Filtrar contas<input value={buscaConta} onChange={(event) => updateFilter('referencialBusca', event.target.value)} className="h-10 rounded-md border border-input bg-background px-sm text-body-sm" /></label>
         </div>
+        <div className="grid gap-md tablet:grid-cols-3" aria-label="Filtros do mapeamento">
+          <Select rotulo="Classe contábil" valor={accountClass} onValorChange={(value) => updateFilter('referencialClasse', value)}
+            opcoes={[{ valor: 'ALL', rotulo: 'Todas as classes' }, { valor: 'ASSET', rotulo: 'Ativo' },
+              { valor: 'LIABILITY', rotulo: 'Passivo' }, { valor: 'EQUITY', rotulo: 'Patrimônio líquido' },
+              { valor: 'REVENUE', rotulo: 'Receita' }, { valor: 'EXPENSE', rotulo: 'Despesa' },
+              { valor: 'COMPENSATION', rotulo: 'Compensação' }, { valor: 'OTHER', rotulo: 'Outros' }]} />
+          <Select rotulo="Estado de cobertura" valor={coverageFilter} onValorChange={(value) => updateFilter('referencialCobertura', value)}
+            opcoes={[{ valor: 'ALL', rotulo: 'Todas as decisões' }, { valor: 'PENDING', rotulo: 'Pendentes' },
+              { valor: 'MAPPED', rotulo: 'Mapeadas' }, { valor: 'NOT_APPLICABLE', rotulo: 'Não aplicáveis' }]} />
+          <Select rotulo="Centro com exceção" valor={centerFilter} onValorChange={(value) => updateFilter('referencialCentro', value)}
+            opcoes={[{ valor: 'ALL', rotulo: 'Todos os centros' }, ...(consulta.data?.eligibleCenters ?? []).map((center) =>
+              ({ valor: center.code, rotulo: `${center.code} · ${center.name}` }))]} />
+        </div>
+        {contasFiltradas.length === 0 ? <p role="status" className="text-body-sm">Nenhuma conta corresponde aos filtros.</p> : null}
         <div className="grid gap-sm tablet:grid-cols-3" aria-label="Cobertura do rascunho">
           <div className="rounded-md border border-border bg-card p-md"><p className="text-label-sm text-muted-foreground">Contas ativas</p><p className="mt-xs text-title-md">{totalContas}</p></div>
           <div className="rounded-md border border-border bg-card p-md"><p className="text-label-sm text-muted-foreground">Decisões completas</p><p className="mt-xs text-title-md">{decisoesCompletas}</p></div>
@@ -451,12 +528,12 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       <ul className="grid gap-sm">{consulta.data.mappings.map((mapping) => <li key={mapping.id} className="flex flex-wrap items-center justify-between gap-sm rounded-md border border-border p-md">
         <span className="text-body-sm">{mapping.discardedAt ? 'Rascunho descartado' : mapping.status === 'DRAFT' ? 'Rascunho em edição' : `Versão ${mapping.version ?? '—'} · ${rotuloStatus(mapping.status)}`}</span>
         <span className="font-mono text-label-sm text-muted-foreground">{mapping.canonicalSha256 === null ? `revisão ${mapping.revision}` : formatarHash(mapping.canonicalSha256)}</span>
-        <Button variante="contorno" onClick={() => setVersaoId(mapping.id)}>Consultar detalhes</Button>
+        <Button variante="contorno" onClick={() => { setVersaoId(mapping.id); setComparisonId(null); }}>Consultar detalhes</Button>
       </li>)}</ul>
     </section> : null}
     {versaoId !== null ? <section className="grid gap-sm rounded-lg border border-border bg-card p-lg" aria-label="Detalhes da versão">
       <div className="flex items-center justify-between gap-sm"><h4 className="text-title-md">Detalhes da versão</h4>
-        <Button variante="contorno" onClick={() => setVersaoId(null)}>Fechar detalhes</Button></div>
+        <Button variante="contorno" onClick={() => { setVersaoId(null); setComparisonId(null); }}>Fechar detalhes</Button></div>
       {versao.isPending ? <p role="status">Carregando versão…</p> : null}
       {versao.isError ? <p role="alert">Não foi possível carregar a versão. Tente novamente.</p> : null}
       {versao.data ? <>
@@ -470,7 +547,25 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
           <span className="font-mono">{item.accountCode}</span>{item.centerCode ? ` · centro ${item.centerCode}` : ' · base'}
           {' → '}{item.kind === 'MAPPED' ? item.referenceCode : `Não aplicável: ${item.reason}`}</li>)}</ul>
         <h5 className="text-title-sm">Auditoria</h5>
-        <ul className="grid gap-xs text-body-sm">{versao.data.events.map((item, index) => <li key={`${item.occurredAt}/${index}`}>{rotuloEvento(item.action)} · {item.result === 'SUCESSO' ? 'Concluído' : item.result === 'RECUSADO' ? 'Recusado' : 'Falhou'} · {dataLocal(item.occurredAt)}</li>)}</ul>
+        <ul className="grid gap-xs text-body-sm">{versao.data.events.map((item, index) => <li key={`${item.occurredAt}/${index}`}>{rotuloEvento(item.action)} · {item.result === 'SUCESSO' ? 'Concluído' : item.result === 'RECUSADO' ? 'Recusado' : 'Falhou'} · {formatReferenceInstant(item.occurredAt)}</li>)}</ul>
+        {versao.data.mapping.status !== 'DRAFT' ? <Select rotulo="Comparar com versão"
+          valor={comparisonId ?? 'NONE'} onValorChange={(value) => setComparisonId(value === 'NONE' ? null : value)}
+          opcoes={[{ valor: 'NONE', rotulo: 'Selecionar versão anterior' }, ...(consulta.data?.mappings ?? [])
+            .filter((mapping) => mapping.id !== versaoId && mapping.status !== 'DRAFT')
+            .map((mapping) => ({ valor: mapping.id, rotulo: `Versão ${mapping.version} · ${rotuloStatus(mapping.status)}` }))]} /> : null}
+        {comparisonId !== null && comparison.isPending ? <p role="status">Carregando comparação…</p> : null}
+        {comparisonId !== null && comparison.isError ? <p role="alert">Não foi possível carregar a comparação.</p> : null}
+        {comparisonId !== null && comparison.data ? <section aria-label="Comparação entre versões" className="grid gap-sm">
+          <h5 className="text-title-sm">Comparação entre versões</h5>
+          <p className="text-body-sm">Versão {comparison.data.mapping.version} (antes) e versão {versao.data.mapping.version} (depois). Consulta sem alteração das versões.</p>
+          <p className="break-all font-mono text-label-sm tabular-nums">Pacote antes: {comparison.data.mapping.packageCanonicalSha256}<br />Pacote depois: {versao.data.mapping.packageCanonicalSha256}</p>
+          <ul className="grid gap-sm">{compareReferenceDecisions(comparison.data.decisions, versao.data.decisions).map((row) =>
+            <li key={`${row.accountCode}/${row.centerCode ?? ''}`} className="grid gap-xs rounded-md border border-border p-sm text-body-sm">
+              <p className="font-mono tabular-nums">{row.accountCode} · {row.centerCode ?? 'Base'} · {
+                { ADDED: 'Adicionada', REMOVED: 'Removida', CHANGED: 'Alterada', UNCHANGED: 'Sem alteração' }[row.change]}</p>
+              <p>Antes: {describeDecision(row.before)}</p><p>Depois: {describeDecision(row.after)}</p>
+            </li>)}</ul>
+        </section> : null}
       </> : null}
     </section> : null}
     {pacotesHistoricos.length > 0 ? <details className="rounded-md border border-border p-md">

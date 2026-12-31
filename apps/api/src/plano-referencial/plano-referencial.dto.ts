@@ -1,9 +1,16 @@
 import { z } from 'zod';
 
+const periodFields = {
+  periodStart: z.iso.date().nullish(),
+  periodEnd: z.iso.date().nullish(),
+  eventDate: z.iso.date().nullish(),
+};
+
 export const consultaPlanoReferencialSchema = z.object({
   calendarYear: z.coerce.number().int().min(1900).max(2200),
   taxRegime: z.enum(['LUCRO_PRESUMIDO', 'SIMPLES_NACIONAL']),
   specialSituation: z.string().trim().min(1).max(80).optional(),
+  ...periodFields,
 });
 
 export const criarRascunhoReferencialSchema = z.object({
@@ -11,6 +18,12 @@ export const criarRascunhoReferencialSchema = z.object({
   taxRegime: z.enum(['LUCRO_PRESUMIDO', 'SIMPLES_NACIONAL']),
   specialSituation: z.string().trim().min(1).max(80).nullable(),
   packageId: z.string().trim().min(1).max(120),
+  ...periodFields,
+}).strict().superRefine((input, ctx) => {
+  const dates = [input.periodStart, input.periodEnd, input.eventDate];
+  if (input.specialSituation === null ? dates.some((value) => value != null) : dates.some((value) => value == null)) {
+    ctx.addIssue({ code: 'custom', path: ['periodStart'], message: 'Informe o período e a data do evento somente para uma situação especial.' });
+  }
 });
 
 export const atualizarDecisoesReferencialSchema = z.object({

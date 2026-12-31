@@ -30,6 +30,24 @@ describe('plano referencial contábil — SPEC-047', () => {
       .toEqual({ status: 'INDETERMINATE', packageId: null });
   });
 
+  it('exige tipo e período comprovados para situações especiais, sem habilitar 2026 ordinário', () => {
+    const pkg: PacoteReferencial = { id: 'special-2026', status: 'AVAILABLE', calendarYears: [],
+      specialSituations: [{ year: 2026, code: '1', validFrom: '2026-01-01', validTo: '2026-12-31',
+        periodEndRule: 'EVENT_DATE' }] };
+    const input = { regime: 'LUCRO_PRESUMIDO' as const, year: 2026, situation: '1', packages: [pkg],
+      periodStart: '2026-01-01', periodEnd: '2026-06-30', eventDate: '2026-06-30' };
+    expect(avaliarAplicabilidadeReferencial(input)).toEqual({ status: 'APPLICABLE', packageId: 'special-2026' });
+    for (const invalid of [
+      { periodStart: undefined }, { eventDate: undefined }, { periodEnd: '2026-07-01' },
+      { periodStart: '2026-07-01' }, { eventDate: '2026-02-30', periodEnd: '2026-02-30' },
+      { periodStart: '2025-01-01' }, { situation: '7' }, { situation: null },
+    ]) {
+      expect(avaliarAplicabilidadeReferencial({ ...input, ...invalid })).toEqual({ status: 'INDETERMINATE', packageId: null });
+    }
+    const uncurated: PacoteReferencial = { ...pkg, specialSituations: [{ year: 2026, code: '1' }] };
+    expect(avaliarAplicabilidadeReferencial({ ...input, packages: [uncurated] }).status).toBe('INDETERMINATE');
+  });
+
   it('exige decisão em toda conta analítica ativa e justificativa revisada em NOT_APPLICABLE', () => {
     const accounts: ContaReferencialDaEmpresa[] = [
       { id: 'a1', active: true, analytical: true, complete: true, accountClass: 'ASSET' },

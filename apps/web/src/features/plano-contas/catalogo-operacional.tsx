@@ -266,7 +266,7 @@ export const CatalogoOperacional = ({
         </div>
       </header>
 
-      {aba === 'referencial' ? <div className="mt-lg"><PlanoReferencial empresaId={empresaId}
+      {aba === 'referencial' ? <div className="mt-lg"><PlanoReferencial key={empresaId} empresaId={empresaId}
         somenteLeitura={somenteLeitura || sessao === undefined || !concede(sessao, 'contabil.plano_referencial.manter')} /></div> : <div className="mt-lg grid gap-lg lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="min-w-0">
           <label className="mb-xs block text-label-md" htmlFor="catalogo-busca">Pesquisar código ou nome</label>

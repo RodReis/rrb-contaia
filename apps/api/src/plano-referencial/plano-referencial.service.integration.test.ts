@@ -98,4 +98,65 @@ describe('F47 CSV no PostgreSQL real', () => {
     expect(published).toMatchObject({ status: 'PUBLISHED', version: 1,
       canonicalSha256: expect.stringMatching(/^[0-9a-f]{64}$/u) });
   });
+
+  it('serializa publicações concorrentes, preserva a versão anterior e recusa edição publicada', async () => {
+    const actor = { tenantId, usuarioId: userId };
+    const input = { calendarYear: 2025, taxRegime: 'LUCRO_PRESUMIDO' as const, specialSituation: null, packageId };
+    const first = await service.criarRascunho(actor, companyId, input, 'f47-concurrent-first');
+    const second = await service.criarRascunho(actor, companyId, input, 'f47-concurrent-second');
+    const entries = [{ accountCode: '1.1', centerCode: null, kind: 'MAPPED' as const,
+      referenceCode: '1.01.01.01.01', reason: null }];
+    await service.atualizarDecisoes(actor, companyId, first.mappingId, 0, entries, 'f47-first-entries');
+    await service.atualizarDecisoes(actor, companyId, second.mappingId, 0, entries, 'f47-second-entries');
+    const results = await Promise.all([
+      service.publicar(actor, companyId, first.mappingId, 1, 'f47-publish-concurrent-first'),
+      service.publicar(actor, companyId, second.mappingId, 1, 'f47-publish-concurrent-second'),
+    ]);
+    expect(results.map((item) => item.version).sort()).toEqual([2, 3]);
+    const versions = await admin.query<{ status: string; version: number; hash: string }>(
+      `select status,version,canonical_sha256 as hash from app.company_reference_mapping
+        where company_id=$1 and status in ('PUBLISHED','SUPERSEDED') order by version`, [companyId]);
+    expect(versions.rows.map(({ status, version }) => ({ status, version }))).toEqual([
+      { status: 'SUPERSEDED', version: 1 }, { status: 'SUPERSEDED', version: 2 }, { status: 'PUBLISHED', version: 3 },
+    ]);
+    expect(versions.rows.every((item) => /^[0-9a-f]{64}$/u.test(item.hash))).toBe(true);
+    await expect(service.atualizarDecisoes(actor, companyId, first.mappingId, 2, entries, 'f47-edit-published'))
+      .rejects.toMatchObject({ codigo: 'REFERENCE_MAPPING_VERSION_CONFLICT' });
+  });
+
+  it('confirma a mesma prévia concorrentemente sem duplicar decisões ou eventos de aplicação', async () => {
+    const actor = { tenantId, usuarioId: userId };
+    const draft = await service.criarRascunho(actor, companyId,
+      { calendarYear: 2025, taxRegime: 'SIMPLES_NACIONAL', specialSituation: null, packageId }, 'f47-csv-concurrent');
+    const csv = Buffer.from('codigo_conta;codigo_centro_custo;decisao;codigo_referencial;justificativa\n1.1;;MAPPED;1.01.01.01.01;\n');
+    const preview = await service.previsualizarCsv(actor, companyId, draft.mappingId, 0, csv, 'f47-concurrent-preview');
+    const [first, second] = await Promise.all([
+      service.confirmarCsv(actor, companyId, draft.mappingId, preview.previewId, preview.fileHash, 0, 'f47-confirm-one'),
+      service.confirmarCsv(actor, companyId, draft.mappingId, preview.previewId, preview.fileHash, 0, 'f47-confirm-two'),
+    ]);
+    expect(first).toEqual(second);
+    const events = await admin.query(`select id from app.company_reference_mapping_event
+      where mapping_id=$1 and action='CSV_APPLIED'`, [draft.mappingId]);
+    expect(events.rows).toHaveLength(1);
+    const decisions = await admin.query(`select id from app.company_reference_mapping_entry
+      where mapping_id=$1 and active`, [draft.mappingId]);
+    expect(decisions.rows).toHaveLength(1);
+  });
+
+  it('publica período especial comprovado sem habilitar o exercício ordinário de 2026', async () => {
+    const actor = { tenantId, usuarioId: userId };
+    const specialPackage = `${packageId}-special-2026`;
+    const input = { calendarYear: 2026, taxRegime: 'LUCRO_PRESUMIDO' as const, specialSituation: '1',
+      packageId: specialPackage, periodStart: '2026-01-01', periodEnd: '2026-06-30', eventDate: '2026-06-30' };
+    const draft = await service.criarRascunho(actor, companyId, input, 'f47-special-draft');
+    await service.atualizarDecisoes(actor, companyId, draft.mappingId, 0, [
+      { accountCode: '1.1', centerCode: null, kind: 'NOT_APPLICABLE', referenceCode: null, reason: 'Revisão humana do recorte.' },
+    ], 'f47-special-entries');
+    expect(await service.publicar(actor, companyId, draft.mappingId, 1, 'f47-special-publish'))
+      .toMatchObject({ status: 'PUBLISHED', version: 1 });
+    await expect(service.criarRascunho(actor, companyId, { ...input, periodEnd: '2026-07-01' }, 'f47-invalid-special'))
+      .rejects.toMatchObject({ codigo: 'REFERENCE_MAPPING_INDETERMINATE' });
+    const ordinary = await service.consultar(actor, companyId, 2026, 'LUCRO_PRESUMIDO', null);
+    expect(ordinary.applicability).toBe('INDETERMINATE');
+  });
 });
