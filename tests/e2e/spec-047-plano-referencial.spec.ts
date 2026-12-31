@@ -14,6 +14,7 @@ const admin = new Pool({ connectionString: process.env['DATABASE_URL']
 const suffix = `${Date.now().toString().slice(-8)}${randomInt(100, 999)}`;
 const prefix = `f47-e2e-${suffix}`;
 const user = { usuario: `${prefix}-admin`, senha: `f47-visual-${suffix}-segura`, nome: 'Admin F47' };
+const auditor = { usuario: `${prefix}-auditor`, senha: `f47-auditor-${suffix}-segura`, nome: 'Auditor F47' };
 const tenantCnpj = cnpjValido(`47${suffix}`.slice(0, 12).padEnd(12, '0'));
 const companyCnpj = cnpjValido(`48${suffix}`.slice(0, 12).padEnd(12, '0'));
 const evidence = join('test-results', 'SPEC-047', 'e2e', 'provas');
@@ -27,6 +28,9 @@ test.beforeAll(async () => {
   companyId = await criarEmpresa(admin, tenantId, companyCnpj, `Empresa F47 ${suffix}`);
   await admin.query(`update app.empresa set regime_tributario='LUCRO_PRESUMIDO',enquadramento_simples=null where id=$1`, [companyId]);
   await vincular(admin, tenantId, userId, companyId);
+  const auditorSub = await criarIdentidade(auditor);
+  const auditorId = await criarUsuario(admin, tenantId, auditorSub, auditor, 'auditor_readonly');
+  await vincular(admin, tenantId, auditorId, companyId);
   await admin.query(`insert into app.conta_contabil
     (tenant_id,empresa_id,codigo,nome,tipo,natureza,classe_contabil,politica_centro_custo)
     values($1,$2,'1.1','Caixa','analitica','devedora','ASSET','OPTIONAL')`, [tenantId, companyId]);
@@ -42,7 +46,7 @@ test.afterAll(async () => {
 });
 
 test('F47: CSV, cobertura, publicação e histórico nos dois temas', async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   const achados: AchadosVisuais[] = [];
   await page.setViewportSize({ width: 1440, height: 900 });
   await entrarComo(page, user, '/contabil/estrutura-contabil');
@@ -82,10 +86,61 @@ test('F47: CSV, cobertura, publicação e histórico nos dois temas', async ({ p
   achados.push(await provarVisualmente(page, evidence, 'historico', {
     pronto: (p) => p.getByRole('region', { name: 'Detalhes da versão' }), recarregar: false, semToasts: true,
   }));
+
+  await page.getByRole('button', { name: 'Fechar detalhes' }).click();
+  await page.getByRole('button', { name: 'Criar rascunho do exercício' }).click();
+  await page.getByRole('combobox', { name: 'Decisão da conta 1.1', exact: true }).click();
+  await page.getByRole('option', { name: 'Não aplicável', exact: true }).click();
+  await page.getByLabel('Justificativa da conta 1.1', { exact: true }).fill('Revisão humana: sem correspondência neste recorte de teste.');
+  await page.getByRole('button', { name: 'Salvar decisões' }).click();
+  await expect(page.getByRole('button', { name: 'Validar cobertura' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Validar cobertura' }).click();
+  await expect(page.getByText('Pronto para publicação')).toBeVisible();
+  await page.getByRole('button', { name: 'Publicar versão', exact: true }).click();
+  await page.getByRole('button', { name: 'Publicar versão', exact: true }).last().click();
+  await expect(page.getByText('Versão 2 · Publicada')).toBeVisible();
+  await page.getByRole('button', { name: 'Consultar detalhes' }).first().click();
+  await page.getByRole('combobox', { name: 'Comparar com versão' }).click();
+  await page.getByRole('option', { name: 'Versão 1 · Substituída' }).click();
+  await expect(page.getByRole('region', { name: 'Comparação entre versões' })).toContainText('Antes: Mapeada:');
+  await expect(page.getByRole('region', { name: 'Comparação entre versões' })).toContainText('Depois: Não aplicável:');
+  achados.push(await provarVisualmente(page, evidence, 'comparacao', {
+    pronto: (p) => p.getByRole('region', { name: 'Comparação entre versões' }), recarregar: false, semToasts: true,
+  }));
+
+  await page.getByRole('combobox', { name: 'Exercício civil' }).click();
+  await page.getByRole('option', { name: '2026', exact: true }).click();
+  await expect(page.getByText('Cobertura oficial indeterminada')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Detalhes da versão' })).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'Situação do exercício' }).click();
+  await page.getByRole('option', { name: 'Extinção', exact: true }).click();
+  await page.getByLabel('Início do período', { exact: true }).fill('01012026');
+  await page.getByLabel('Fim do período', { exact: true }).fill('30062026');
+  await page.getByLabel('Data do evento', { exact: true }).fill('30062026');
+  await expect(page.getByText('Pacote aplicável')).toBeVisible();
+  await page.getByRole('button', { name: 'Criar rascunho do exercício' }).click();
+  await expect(page.getByRole('heading', { name: 'Mapeamento-base' })).toBeVisible();
+  achados.push(await provarVisualmente(page, evidence, 'situacao-especial', {
+    pronto: (p) => p.getByRole('heading', { name: 'Mapeamento-base' }), recarregar: false, semToasts: true,
+  }));
   for (const [index, finding] of achados.entries()) {
     expect(finding.rolagens, `estado ${index}: rolagem horizontal`).toEqual([]);
     for (const [theme, violations] of Object.entries(finding.violacoes)) {
       expect(violations, `estado ${index}, tema ${theme}: acessibilidade`).toEqual([]);
     }
   }
+});
+
+test('F47: auditor consulta sem criar rascunho e a API recusa mutação', async ({ page }) => {
+  await entrarComo(page, auditor, '/contabil/estrutura-contabil');
+  await page.getByRole('combobox', { name: 'Empresa da carteira' }).click();
+  await page.getByRole('option', { name: new RegExp(`Empresa F47 ${suffix}`) }).click();
+  await page.getByRole('tab', { name: 'Plano referencial' }).click();
+  await expect(page.getByText('Pacote aplicável')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Criar rascunho do exercício' })).toHaveCount(0);
+  const response = await page.request.post(`/api/proxy/empresas/${companyId}/plano-referencial/rascunhos`, {
+    data: { calendarYear: 2025, taxRegime: 'LUCRO_PRESUMIDO', specialSituation: null,
+      packageId: 'ecf-12-2026-09-24-lp-pj-geral' },
+  });
+  expect(response.status()).toBe(403);
 });

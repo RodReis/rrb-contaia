@@ -27,6 +27,15 @@ export class PlanoReferencialService {
     return comContextoHumano(this.pool.instancia, ator, executar);
   }
 
+  private mutationContext<T>(ator: Ator, companyId: string, execute: (client: PoolClient) => Promise<T>): Promise<T> {
+    return this.contexto(ator, async (client) => {
+      // Mesma trava e mesma ordem da F39: impede drift do catálogo entre rechecagem e gravação.
+      const { rows } = await client.query('select id from app.empresa where id=$1 for update', [companyId]);
+      if (rows[0] === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.EMPRESA_NAO_ENCONTRADA, 'Empresa não encontrada.');
+      return execute(client);
+    });
+  }
+
   private async pacotes(cliente: PoolClient): Promise<LinhaPacote[]> {
     const { rows } = await cliente.query<LinhaPacote>(`select id,authority,"source_document" as "sourceDocument",source_url as "sourceUrl",
       layout,revision,covered_calendar_years as "coveredCalendarYears",covered_special_situations as "coveredSpecialSituations",
@@ -106,7 +115,8 @@ export class PlanoReferencialService {
         m.canonical_sha256 as "canonicalSha256",m.created_at as "createdAt",m.published_at as "publishedAt",
         m.discarded_at as "discardedAt",
         p.authority,p.source_document as "sourceDocument",p.source_url as "sourceUrl",
-        p.layout,p.revision as "packageRevision",p.canonical_sha256 as "packageCanonicalSha256"
+        p.layout,p.revision as "packageRevision",p.source_sha256 as "sourceSha256",
+        p.canonical_sha256 as "packageCanonicalSha256"
         from app.company_reference_mapping m join app.list_reference_accounting_packages() p on p.id=m.package_id
         where m.id=$1 and m.company_id=$2`, [mappingId, companyId]);
       const mapping = mappings[0];
@@ -127,7 +137,7 @@ export class PlanoReferencialService {
   }
 
   descartar(ator: Ator, companyId: string, mappingId: string, expectedRevision: number, correlationId: string) {
-    return this.contexto(ator, async (cliente) => {
+    return this.mutationContext(ator, companyId, async (cliente) => {
       const { rows } = await cliente.query<{ revision: number; status: string; discardedAt: Date | null }>(
         `select revision,status,discarded_at as "discardedAt" from app.company_reference_mapping
          where id=$1 and company_id=$2 for update`, [mappingId, companyId]);
@@ -188,7 +198,7 @@ export class PlanoReferencialService {
 
   atualizarDecisoes(ator: Ator, companyId: string, mappingId: string, expectedRevision: number,
     entradas: readonly DecisaoEntrada[], correlationId: string) {
-    return this.contexto(ator, (cliente) => this.atualizarDecisoesDentro(cliente, ator, companyId, mappingId,
+    return this.mutationContext(ator, companyId, (cliente) => this.atualizarDecisoesDentro(cliente, ator, companyId, mappingId,
       expectedRevision, entradas, correlationId, false));
   }
 
@@ -301,7 +311,7 @@ export class PlanoReferencialService {
 
   previsualizarCsv(ator: Ator, companyId: string, mappingId: string, expectedRevision: number,
     bytes: Uint8Array, correlationId: string) {
-    return this.contexto(ator, async (cliente) => {
+    return this.mutationContext(ator, companyId, async (cliente) => {
       const mapping = (await cliente.query<{ packageId: string; calendarYear: number; revision: number; status: string; discardedAt: Date | null }>(
         `select package_id as "packageId",calendar_year as "calendarYear",revision,status,discarded_at as "discardedAt"
          from app.company_reference_mapping where id=$1 and company_id=$2 for update`, [mappingId, companyId])).rows[0];
@@ -421,7 +431,7 @@ export class PlanoReferencialService {
 
   confirmarCsv(ator: Ator, companyId: string, mappingId: string, previewId: string,
     fileHash: string, expectedRevision: number, correlationId: string) {
-    return this.contexto(ator, async (cliente) => {
+    return this.mutationContext(ator, companyId, async (cliente) => {
       const preview = (await cliente.query<{ fileHash: string; expectedRevision: number; status: string;
         summary: { fingerprint: string; created: number; changed: number; unchanged: number; coverage: unknown };
         rows: DecisaoEntrada[] }>(`select file_sha256 as "fileHash",expected_revision as "expectedRevision",status,summary,rows
@@ -497,7 +507,7 @@ export class PlanoReferencialService {
   }
 
   validar(ator: Ator, companyId: string, mappingId: string, expectedRevision: number, correlationId: string) {
-    return this.contexto(ator, async (cliente) => {
+    return this.mutationContext(ator, companyId, async (cliente) => {
       const mapping = (await cliente.query<{ packageId: string; packageSha256: string; calendarYear: number;
         taxRegime: RegimeReferencial; specialSituation: string | null; periodStart: string | null; periodEnd: string | null;
         eventDate: string | null; revision: number;
@@ -534,7 +544,7 @@ export class PlanoReferencialService {
   }
 
   publicar(ator: Ator, companyId: string, mappingId: string, expectedRevision: number, correlationId: string) {
-    return this.contexto(ator, async (cliente) => {
+    return this.mutationContext(ator, companyId, async (cliente) => {
       const { rows: mappings } = await cliente.query<{ id: string; packageId: string; packageSha256: string; calendarYear: number; taxRegime: RegimeReferencial; specialSituation: string | null;
         periodStart: string | null; periodEnd: string | null; eventDate: string | null; revision: number; status: string; discardedAt: Date | null }>(
         `select id,package_id as "packageId",package_sha256 as "packageSha256",calendar_year as "calendarYear",tax_regime as "taxRegime",

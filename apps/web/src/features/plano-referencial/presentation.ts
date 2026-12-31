@@ -5,6 +5,13 @@ type ReferenceDecisionView = Readonly<{
   referenceCode: string | null;
   reason: string | null;
 }>;
+type ReferenceComparison = Readonly<{
+  accountCode: string;
+  centerCode: string | null;
+  before: ReferenceDecisionView | null;
+  after: ReferenceDecisionView | null;
+  change: 'ADDED' | 'REMOVED' | 'CHANGED' | 'UNCHANGED';
+}>;
 
 export const formatReferenceInstant = (value: string): string =>
   new Intl.DateTimeFormat('pt-BR', {
@@ -15,7 +22,7 @@ export const formatReferenceInstant = (value: string): string =>
 
 export const compareReferenceDecisions = (
   before: readonly ReferenceDecisionView[], after: readonly ReferenceDecisionView[],
-) => {
+): readonly ReferenceComparison[] => {
   const key = (entry: ReferenceDecisionView): string => `${entry.accountCode}\u0000${entry.centerCode ?? ''}`;
   const previous = new Map(before.map((entry) => [key(entry), entry]));
   const current = new Map(after.map((entry) => [key(entry), entry]));

@@ -47,7 +47,7 @@ type DecisaoRascunho = { kind: 'MAPPED' | 'NOT_APPLICABLE' | ''; referenceCode: 
 const VersaoSchema = z.object({
   mapping: z.object({ id: z.string(), status: z.enum(['DRAFT', 'PUBLISHED', 'SUPERSEDED']),
     version: z.number().nullable(), canonicalSha256: z.string().nullable(), sourceDocument: z.string(),
-    sourceUrl: z.string(), packageRevision: z.string(), packageSha256: z.string(),
+    sourceUrl: z.string(), packageRevision: z.string(), packageSha256: z.string(), sourceSha256: z.string(),
     packageCanonicalSha256: z.string(), discardedAt: z.string().nullable() }),
   decisions: z.array(z.object({ accountCode: z.string(), centerCode: z.string().nullable(),
     kind: z.enum(['MAPPED', 'NOT_APPLICABLE']), referenceCode: z.string().nullable(), reason: z.string().nullable() })),
@@ -153,6 +153,10 @@ const specialSituations = [
   { valor: '8', rotulo: 'Desenquadramento de imune/isenta · cobertura não comprovada' },
   { valor: '9', rotulo: 'Inclusão no Simples · cobertura não comprovada' },
 ];
+const accountClassLabels: Readonly<Record<string, string>> = {
+  ASSET: 'Ativo', LIABILITY: 'Passivo', EQUITY: 'Patrimônio líquido', REVENUE: 'Receita',
+  EXPENSE: 'Despesa', COMPENSATION: 'Compensação', OTHER: 'Outros',
+};
 const civilDateFromInput = (value: string): string | null => {
   if (!/^\d{2}\/\d{2}\/\d{4}$/u.test(value)) return null;
   const [day, month, year] = value.split('/');
@@ -182,6 +186,10 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const updateFilter = (name: string, value: string) => {
     const next = new URLSearchParams(params.toString());
     if (value === '') next.delete(name); else next.set(name, value);
+    if (['referencialExercicio', 'referencialRegime', 'referencialSituacao', 'referencialInicio', 'referencialFim', 'referencialEvento'].includes(name)) {
+      setVersaoId(null); setComparisonId(null); setValidacao(null);
+      setEdicaoDecisoes(null); setEdicaoExcecoes(null); setPreviaCsv(null); setArquivoCsv(null);
+    }
     window.history.replaceState(null, '', `?${next.toString()}`);
   };
   const [versaoId, setVersaoId] = useState<string | null>(null);
@@ -229,16 +237,17 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
     return iniciais;
   }, [consulta.data?.draftDecisions]);
   const excecoes = edicaoExcecoes?.key === chaveRascunho ? edicaoExcecoes.values : excecoesRemotas;
+  const decisionComplete = (item: DecisaoRascunho | undefined): boolean => item?.kind === 'MAPPED'
+    ? item.referenceCode !== '' : item?.kind === 'NOT_APPLICABLE' && item.reason.trim() !== '';
   const contasFiltradas = (consulta.data?.eligibleAccounts ?? []).filter((item) => {
     const decision = decisoes[item.code];
     return `${item.code} ${item.name}`.toLocaleLowerCase('pt-BR').includes(buscaConta.trim().toLocaleLowerCase('pt-BR'))
       && (accountClass === 'ALL' || item.accountClass === accountClass)
-      && (coverageFilter === 'ALL' || (coverageFilter === 'PENDING' ? !decision?.kind : decision?.kind === coverageFilter))
+      && (coverageFilter === 'ALL' || (coverageFilter === 'PENDING' ? !decisionComplete(decision) : decision?.kind === coverageFilter))
       && (centerFilter === 'ALL' || excecoes[`${item.code}\u0000${centerFilter}`] !== undefined);
   });
   const totalContas = consulta.data?.eligibleAccounts.length ?? 0;
-  const decisoesCompletas = Object.values(decisoes).filter((item) => item.kind === 'MAPPED'
-    ? item.referenceCode !== '' : item.kind === 'NOT_APPLICABLE' && item.reason.trim() !== '').length;
+  const decisoesCompletas = Object.values(decisoes).filter(decisionComplete).length;
   const pendentes = Math.max(0, totalContas - decisoesCompletas);
 
   const atualizarDecisao = (codigo: string, alteracao: Partial<DecisaoRascunho>) => {
@@ -333,7 +342,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
 
   return <section aria-labelledby="plano-referencial-titulo" className="grid gap-lg" data-testid="plano-referencial">
     <header>
-      <p className="text-label-sm uppercase tracking-wide text-muted-foreground">Estrutura contábil · F47</p>
+      <p className="text-label-sm text-muted-foreground">Estrutura contábil</p>
       <h3 id="plano-referencial-titulo" className="mt-xs text-title-lg">Plano referencial</h3>
       <p className="mt-xs max-w-3xl text-body-sm text-muted-foreground">Vincule contas analíticas da empresa a um pacote oficial, por exercício. Este cadastro não gera livros nem arquivo ECD.</p>
     </header>
@@ -360,7 +369,8 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
 
     {!periodReady ? <p role="status" className="text-body-sm">Preencha as três datas no formato DD/MM/AAAA para consultar a cobertura.</p> : null}
     {consulta.isPending && periodReady ? <p role="status" className="rounded-md border border-border p-md text-body-sm text-muted-foreground">Consultando a cobertura oficial…</p> : null}
-    {consulta.isError ? <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-md text-body-sm">Falha ao consultar o catálogo referencial. Tente novamente.</p> : null}
+    {consulta.isError ? <div className="grid gap-sm"><p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-md text-body-sm">Falha ao consultar o catálogo referencial. Tente novamente.</p>
+      <Button variante="contorno" onClick={() => { void consulta.refetch(); }}>Tentar novamente</Button></div> : null}
 
     {consulta.data?.applicability === 'INDETERMINATE' ? <section role="status" className="grid gap-sm rounded-lg border border-warning/50 bg-warning/5 p-lg">
       <div className="flex flex-wrap items-center justify-between gap-sm">
@@ -423,7 +433,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
                 excecoes[`${account.code}\u0000${center.code}`] === undefined);
               return <article key={account.id} role="listitem" className="grid gap-sm rounded-md border border-border bg-card p-md tablet:grid-cols-[minmax(0,1fr)_12rem_minmax(0,1.2fr)]">
                 <div><p className="font-mono text-label-sm">{account.code}</p><h5 className="text-title-sm">{account.name}</h5>
-                  <p className="text-body-sm text-muted-foreground">Natureza oficial {natureza ?? 'sem correspondência'} · {account.accountClass ?? 'sem classe'}</p>
+                  <p className="text-body-sm text-muted-foreground">Natureza oficial {natureza ?? 'sem correspondência'} · {accountClassLabels[account.accountClass ?? ''] ?? 'Sem classe'}</p>
                   {!account.complete ? <p className="text-body-sm text-destructive">Cadastro incompleto na F39</p> : null}
                 </div>
                 <Select rotulo={`Decisão da conta ${account.code}`} valor={current.kind || 'PENDING'}
@@ -481,7 +491,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
             }} className="peer sr-only" />
             <span className="flex max-w-full flex-wrap items-center gap-sm rounded-md peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
               <span className="rounded-md border border-border bg-background px-sm py-xs text-body-sm">Selecionar CSV</span>
-              <span className="max-w-xs truncate text-body-sm text-muted-foreground">{arquivoCsv?.name ?? 'Nenhum arquivo selecionado'}</span>
+              <span className="max-w-80 truncate text-body-sm text-muted-foreground">{arquivoCsv?.name ?? 'Nenhum arquivo selecionado'}</span>
             </span>
           </label>
           <div><Button variante="contorno" disabled={arquivoCsv === null || previsualizarCsv.isPending}
@@ -539,7 +549,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       {versao.data ? <>
         <p className="text-body-sm">{versao.data.mapping.sourceDocument} · revisão {versao.data.mapping.packageRevision}</p>
         <a href={versao.data.mapping.sourceUrl} target="_blank" rel="noreferrer" className="w-fit text-label-md text-primary underline">Origem oficial</a>
-        <dl className="grid gap-xs text-body-sm"><div><dt>Hash do arquivo</dt><dd className="break-all font-mono">{versao.data.mapping.packageSha256}</dd></div>
+        <dl className="grid gap-xs text-body-sm"><div><dt>Hash do arquivo</dt><dd className="break-all font-mono tabular-nums">{versao.data.mapping.sourceSha256}</dd></div>
           <div><dt>Hash canônico do pacote</dt><dd className="break-all font-mono">{versao.data.mapping.packageCanonicalSha256}</dd></div>
           <div><dt>Hash da versão</dt><dd className="break-all font-mono">{versao.data.mapping.canonicalSha256 ?? 'Rascunho sem hash'}</dd></div></dl>
         <h5 className="text-title-sm">Decisões registradas</h5>

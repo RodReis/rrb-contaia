@@ -39,7 +39,7 @@ const decision = { accountCode: '1.1', centerCode: null, kind: 'MAPPED', referen
 const versionFixture = (version: number) => ({
   mapping: { id: `version-${version}`, status: version === 1 ? 'SUPERSEDED' : 'PUBLISHED',
     version, canonicalSha256: 'c'.repeat(64), sourceDocument: 'ECF leiaute 12',
-    sourceUrl: 'https://example.test', packageRevision: '2026-09-24', packageSha256: 'a'.repeat(64),
+    sourceUrl: 'https://example.test', packageRevision: '2026-09-24', packageSha256: 'b'.repeat(64), sourceSha256: 'a'.repeat(64),
     packageCanonicalSha256: 'b'.repeat(64), discardedAt: null },
   decisions: [{ ...decision, referenceCode: version === 1 ? '1.01' : '1.02' }],
   events: [{ action: 'PUBLISHED', result: 'SUCESSO', occurredAt: '2026-12-31T02:30:00Z' }],
@@ -104,7 +104,7 @@ describe('plano referencial final — SPEC-047', () => {
     fireEvent.click(screen.getByRole('combobox', { name: 'Situação do exercício' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Extinção' }));
     expect(screen.getByText(/Preencha as três datas/u)).toBeInTheDocument();
-    for (const [label, value] of [['Início do período', '01012026'], ['Fim do período', '30062026'], ['Data do evento', '30062026']]) {
+    for (const [label, value] of [['Início do período', '01012026'], ['Fim do período', '30062026'], ['Data do evento', '30062026']] as const) {
       fireEvent.change(screen.getByRole('textbox', { name: label }), { target: { value } });
     }
     await waitFor(() => expect(request).toHaveBeenCalledWith(expect.stringContaining('specialSituation=1')));

@@ -21,7 +21,9 @@ export const criarRascunhoReferencialSchema = z.object({
   ...periodFields,
 }).strict().superRefine((input, ctx) => {
   const dates = [input.periodStart, input.periodEnd, input.eventDate];
-  if (input.specialSituation === null ? dates.some((value) => value != null) : dates.some((value) => value == null)) {
+  if (input.specialSituation === null
+    ? dates.some((value) => value !== null && value !== undefined)
+    : dates.some((value) => value === null || value === undefined)) {
     ctx.addIssue({ code: 'custom', path: ['periodStart'], message: 'Informe o período e a data do evento somente para uma situação especial.' });
   }
 });
