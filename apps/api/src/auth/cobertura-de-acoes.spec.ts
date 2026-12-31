@@ -38,6 +38,7 @@ import { NotificacoesController } from '../notificacoes/notificacoes.controller'
 import { PapeisController } from '../papeis/papeis.controller';
 import { PlanoContasDaEmpresaController } from '../plano-contas/plano-contas.controller';
 import { CatalogoContabilController } from '../plano-contas/catalogo-contabil.controller';
+import { PlanoReferencialController } from '../plano-referencial/plano-referencial.controller';
 import {
   PendenciasController,
   PendenciasDaEmpresaController,
@@ -103,6 +104,15 @@ describe('cobertura de ações nas rotas autenticadas', () => {
     for (const [metodo, esperado] of permissoes) {
       const alvo = (CatalogoContabilController.prototype as unknown as Record<string, object>)[metodo];
       expect(reflector.get(ACAO_EXIGIDA, alvo as (...argumentos: never[]) => unknown)).toEqual([esperado]);
+    }
+  });
+
+  it('F47 usa permissão própria de leitura e manutenção', () => {
+    const reflector = new Reflector();
+    for (const [nome, metodo] of manipuladoresDe(PlanoReferencialController)) {
+      const esperado = nome === 'consultar' || nome === 'consultarVersao'
+        ? 'contabil.plano_referencial.consultar' : 'contabil.plano_referencial.manter';
+      expect(reflector.get(ACAO_EXIGIDA, metodo), nome).toEqual([esperado]);
     }
   });
 

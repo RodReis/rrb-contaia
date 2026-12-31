@@ -52,6 +52,8 @@ const ESTRUTURA_CONTABIL_TODAS = [
   'contabil.estrutura_contabil.reativar',
 ];
 const ESTRUTURA_CONTABIL_LEITURA = ['contabil.estrutura_contabil.consultar'];
+const PLANO_REFERENCIAL_LEITURA = ['contabil.plano_referencial.consultar'];
+const PLANO_REFERENCIAL_TODAS = [...PLANO_REFERENCIAL_LEITURA, 'contabil.plano_referencial.manter'];
 const LANCAMENTOS_TODAS = ['contabil.lancamentos.consultar','contabil.lancamentos.preparar_rascunho','contabil.lancamentos.efetivar','contabil.lancamentos.cancelar_estornar'];
 const LANCAMENTOS_PREPARO = ['contabil.lancamentos.consultar','contabil.lancamentos.preparar_rascunho'];
 const LANCAMENTOS_LEITURA = ['contabil.lancamentos.consultar'];
@@ -122,6 +124,7 @@ const ESPERADO: Readonly<Record<PapelPadrao, readonly string[]>> = {
     'empresas.historico.consultar',
     ...PLANO_CONTAS_TODAS,
     ...ESTRUTURA_CONTABIL_TODAS,
+    ...PLANO_REFERENCIAL_TODAS,
     ...LANCAMENTOS_TODAS,
     ...RAZAO_VERIFICACAO,
     ...FECHAMENTO_CONTADOR,
@@ -143,6 +146,7 @@ const ESPERADO: Readonly<Record<PapelPadrao, readonly string[]>> = {
     'empresas.cadastro.editar',
     ...PLANO_CONTAS_LEITURA,
     ...ESTRUTURA_CONTABIL_LEITURA,
+    ...PLANO_REFERENCIAL_LEITURA,
     ...LANCAMENTOS_PREPARO,
     ...RAZAO_LEITURA,
     ...FECHAMENTO_LEITURA,
@@ -160,6 +164,7 @@ const ESPERADO: Readonly<Record<PapelPadrao, readonly string[]>> = {
     'empresas.historico.consultar',
     ...PLANO_CONTAS_LEITURA,
     ...ESTRUTURA_CONTABIL_LEITURA,
+    ...PLANO_REFERENCIAL_LEITURA,
     ...LANCAMENTOS_LEITURA,
     ...RAZAO_LEITURA,
     ...FECHAMENTO_LEITURA,

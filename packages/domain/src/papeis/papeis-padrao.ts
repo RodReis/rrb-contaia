@@ -40,6 +40,10 @@ const ESTRUTURA_CONTABIL_TODAS: readonly ChaveDePermissao[] = [
   'contabil.estrutura_contabil.arquivar',
   'contabil.estrutura_contabil.reativar',
 ];
+const PLANO_REFERENCIAL_LEITURA: readonly ChaveDePermissao[] = ['contabil.plano_referencial.consultar'];
+const PLANO_REFERENCIAL_TODAS: readonly ChaveDePermissao[] = [
+  ...PLANO_REFERENCIAL_LEITURA, 'contabil.plano_referencial.manter',
+];
 const LANCAMENTOS_LEITURA: readonly ChaveDePermissao[] = ['contabil.lancamentos.consultar'];
 const LANCAMENTOS_PREPARO: readonly ChaveDePermissao[] = [...LANCAMENTOS_LEITURA, 'contabil.lancamentos.preparar_rascunho'];
 const LANCAMENTOS_TODAS: readonly ChaveDePermissao[] = [...LANCAMENTOS_PREPARO, 'contabil.lancamentos.efetivar', 'contabil.lancamentos.cancelar_estornar'];
@@ -80,6 +84,7 @@ const PERMISSOES_DO_PAPEL: Readonly<Record<PapelPadrao, readonly ChaveDePermissa
   contador: [
     ...chavesDoModulo('empresas').filter((chave) => !chave.startsWith('empresas.empregados.')),
     ...ESTRUTURA_CONTABIL_TODAS,
+    ...PLANO_REFERENCIAL_TODAS,
     ...LANCAMENTOS_TODAS,
     ...RAZAO_VERIFICACAO,
     ...FECHAMENTO_OPERACAO,
@@ -100,6 +105,7 @@ const PERMISSOES_DO_PAPEL: Readonly<Record<PapelPadrao, readonly ChaveDePermissa
     ...CADASTRO_DE_EMPRESAS_SEM_ARQUIVAR,
     ...PLANO_DE_CONTAS_LEITURA,
     ...ESTRUTURA_CONTABIL_LEITURA,
+    ...PLANO_REFERENCIAL_LEITURA,
     ...LANCAMENTOS_PREPARO,
     ...RAZAO_LEITURA,
     ...FECHAMENTO_LEITURA,
@@ -113,6 +119,7 @@ const PERMISSOES_DO_PAPEL: Readonly<Record<PapelPadrao, readonly ChaveDePermissa
   ],
   auditor_readonly: [
     ...ESTRUTURA_CONTABIL_LEITURA,
+    ...PLANO_REFERENCIAL_LEITURA,
     ...LANCAMENTOS_LEITURA,
     ...RAZAO_LEITURA,
     ...FECHAMENTO_LEITURA,
