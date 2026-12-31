@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { criarPool, criarPoolDaAplicacao } from '@contaia/db';
+import { comContextoHumano, criarPool, criarPoolDaAplicacao } from '@contaia/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PoolDoBanco } from '../banco/pool.provider';
 import { PlanoReferencialService } from './plano-referencial.service';
@@ -162,6 +162,31 @@ describe('F47 CSV no PostgreSQL real', () => {
     expect(ordinary.mappings).toContainEqual(expect.objectContaining({ id: draft.mappingId, specialSituation: '1', status: 'PUBLISHED' }));
     await expect(admin.query(`update app.company_reference_mapping set period_end='2026-07-01'
       where id=$1`, [draft.mappingId])).rejects.toMatchObject({ code: '23001' });
+  });
+
+  it('impede mover filhos publicados para rascunho e adulterar as linhas da prévia', async () => {
+    const actor = { tenantId, usuarioId: userId };
+    const input = { calendarYear: 2025, taxRegime: 'LUCRO_PRESUMIDO' as const, specialSituation: null, packageId };
+    const draft = await service.criarRascunho(actor, companyId, input, 'f47-parent-target');
+    const source = (await admin.query<{ id: string }>(`select id from app.company_reference_mapping
+      where company_id=$1 and calendar_year=2025 and version=1`, [companyId])).rows[0]!;
+    for (const table of ['company_reference_mapping_entry', 'company_reference_mapping_center_snapshot']) {
+      await expect(comContextoHumano(app, actor, (client) => client.query(
+        `update app.${table} set mapping_id=$1 where mapping_id=$2`, [draft.mappingId, source.id],
+      ))).rejects.toMatchObject({ code: '23001' });
+    }
+    const csv = Buffer.from('codigo_conta;codigo_centro_custo;decisao;codigo_referencial;justificativa\n1.1;;MAPPED;1.01.01.01.01;\n');
+    const preview = await service.previsualizarCsv(actor, companyId, draft.mappingId, 0, csv, 'f47-preview-fixed-rows');
+    await expect(comContextoHumano(app, actor, (client) => client.query(
+      `update app.company_reference_mapping_import set status='APPLIED',rows='[]'::jsonb where id=$1`,
+      [preview.previewId],
+    ))).rejects.toMatchObject({ code: '23001' });
+    const unchanged = await admin.query<{ status: string; rows: unknown[] }>(
+      `select status,rows from app.company_reference_mapping_import where id=$1`, [preview.previewId]);
+    expect(unchanged.rows[0]?.status).toBe('PREVIEW');
+    expect(unchanged.rows[0]?.rows).toHaveLength(1);
+    const original = await service.consultarVersao(actor, companyId, source.id);
+    expect(original.decisions).toHaveLength(2);
   });
 
   it('pagina e filtra no SQL sem perder a contagem global de contas elegíveis', async () => {
