@@ -90,7 +90,7 @@ const ReferenciaPicker = ({ label, value, options, disabled, onChange }: {
   const selected = options.find((option) => option.code === value);
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild><Button type="button" variante="contorno" disabled={disabled}
-      className="h-auto min-h-10 w-full justify-start whitespace-normal text-left"
+      className="h-auto min-h-11 w-full justify-start whitespace-normal text-left tablet:h-auto tablet:min-h-10"
       aria-label={label} aria-expanded={open}>{selected ? `${selected.code} · ${selected.description}` : 'Selecionar referência'}</Button></PopoverTrigger>
     <PopoverContent align="start" className="w-[min(28rem,calc(100vw-2rem))] p-sm">
       <label className="grid gap-xs text-label-sm">Pesquisar conta referencial
@@ -365,8 +365,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
 
   return <section aria-labelledby="plano-referencial-titulo" className="grid gap-lg" data-testid="plano-referencial">
     <header>
-      <p className="text-label-sm text-muted-foreground">Estrutura contábil</p>
-      <h3 id="plano-referencial-titulo" className="mt-xs text-title-lg">Plano referencial</h3>
+      <h3 id="plano-referencial-titulo" className="text-title-lg">Plano referencial</h3>
       <p className="mt-xs max-w-3xl text-body-sm text-muted-foreground">Vincule contas analíticas da empresa a um pacote oficial, por exercício. Este cadastro não gera livros nem arquivo ECD.</p>
     </header>
 
@@ -419,7 +418,10 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
         </div>
         <dl className="grid gap-sm text-body-sm tablet:grid-cols-2">
           <div><dt className="text-muted-foreground">Leiaute e revisão</dt><dd>{pacote.layout} · {pacote.revision}</dd></div>
-          <div><dt className="text-muted-foreground">Anos cobertos</dt><dd>{pacote.coveredCalendarYears.join(', ') || 'Nenhum'}</dd></div>
+          {pacote.coveredCalendarYears.length > 0
+            ? <div><dt className="text-muted-foreground">Anos cobertos</dt><dd>{pacote.coveredCalendarYears.join(', ')}</dd></div>
+            : <div><dt className="text-muted-foreground">Situações especiais cobertas</dt>
+              <dd>{pacote.coveredSpecialSituations.map((item) => `${specialSituations.find((option) => option.valor === item.code)?.rotulo ?? item.code} (${item.year})`).join(', ')}</dd></div>}
           <div><dt className="text-muted-foreground">SHA-256 do arquivo</dt><dd className="font-mono">{formatarHash(pacote.sourceSha256)}</dd></div>
           <div><dt className="text-muted-foreground">SHA-256 canônico</dt><dd className="font-mono">{formatarHash(pacote.canonicalSha256)}</dd></div>
         </dl>
@@ -432,7 +434,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
           </div>
         </details>
       </section>
-      {!somenteLeitura && rascunho === undefined ? <Button variante="primaria" onClick={() => criarRascunho.mutate()} disabled={criarRascunho.isPending}>Criar rascunho do exercício</Button> : null}
+      {!somenteLeitura && rascunho === undefined ? <Button variante="primaria" className="justify-self-start" onClick={() => criarRascunho.mutate()} disabled={criarRascunho.isPending}>Criar rascunho do exercício</Button> : null}
       {rascunho !== undefined ? <section aria-labelledby="decisoes-referenciais" className="grid gap-md">
         <div className="flex flex-wrap items-end justify-between gap-sm">
           <div><h4 id="decisoes-referenciais" className="text-title-md">Mapeamento-base</h4><p className="text-body-sm text-muted-foreground">Rascunho · revisão {rascunho.revision}</p></div>
@@ -492,7 +494,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
                   <div className="mt-sm grid gap-sm">
                     {accountExceptions.map(([key, item]) => {
                       const centerCode = key.slice(account.code.length + 1);
-                      return <div key={key} className="grid gap-sm rounded-md bg-muted p-sm tablet:grid-cols-[minmax(0,1fr)_12rem_minmax(0,1fr)_auto]">
+                      return <div key={key} className="grid gap-sm rounded-md bg-muted p-sm tablet:grid-cols-2 desktop:grid-cols-[minmax(0,1fr)_12rem_minmax(0,1fr)_auto]">
                         <p className="font-mono text-body-sm">{centerCode}</p>
                         <Select rotulo={`Decisão da conta ${account.code} no centro ${centerCode}`}
                           valor={item.kind || 'MAPPED'} disabled={somenteLeitura}
@@ -545,8 +547,8 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
             {previsualizarCsv.isPending ? 'Analisando CSV…' : 'Gerar prévia CSV'}</Button></div>
           {previaCsv !== null ? <div role="status" className="grid gap-sm rounded-md border border-border bg-muted p-md text-body-sm">
             <p className="font-medium">{previaCsv.status === 'PREVIEW' ? 'Prévia válida' : 'Prévia com erros'} · {previaCsv.lineCount} linhas</p>
-            <p>{previaCsv.created} criações · {previaCsv.changed} alterações · {previaCsv.unchanged} sem mudança</p>
-            <p>Cobertura resultante: {previaCsv.coverage.mapped} mapeadas, {previaCsv.coverage.notApplicable} não aplicáveis, {previaCsv.coverage.pending} pendentes e {previaCsv.coverage.exceptions} exceções por centro.</p>
+            <p>Criações: {previaCsv.created} · Alterações: {previaCsv.changed} · Sem mudança: {previaCsv.unchanged}</p>
+            <p>Cobertura resultante. Mapeadas: {previaCsv.coverage.mapped} · Não aplicáveis: {previaCsv.coverage.notApplicable} · Pendentes: {previaCsv.coverage.pending} · Exceções por centro: {previaCsv.coverage.exceptions}</p>
             {previaCsv.errors.length > 0 ? <ul className="list-disc pl-lg">{previaCsv.errors.map((error, index) =>
               <li key={`${error.line ?? 'global'}-${index}`}>Linha {error.line ?? 'geral'}: {error.message} ({error.code})</li>)}</ul> : null}
             {previaCsv.status === 'PREVIEW' ? <div><Button variante="primaria" disabled={confirmarCsv.isPending || previaCsv.expectedRevision !== rascunho.revision}
@@ -555,7 +557,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
         </section> : null}
         {validacao !== null && validacao.expectedRevision === rascunho.revision ? <section className="grid gap-sm rounded-md border border-border bg-card p-md text-body-sm" aria-label="Resultado da validação">
           <p className="font-medium">{validacao.valid ? 'Pronto para publicação' : `${validacao.coverage.blockingErrors} impedimentos à publicação`}</p>
-          <p>{validacao.coverage.total} contas · {validacao.coverage.mapped} mapeadas · {validacao.coverage.notApplicable} não aplicáveis · {validacao.coverage.pending} pendentes · {validacao.coverage.exceptions} exceções</p>
+          <p>Contas: {validacao.coverage.total} · Mapeadas: {validacao.coverage.mapped} · Não aplicáveis: {validacao.coverage.notApplicable} · Pendentes: {validacao.coverage.pending} · Exceções: {validacao.coverage.exceptions}</p>
           {validacao.errors.length > 0 ? <ul className="max-h-64 list-disc overflow-y-auto pl-lg">{validacao.errors.map((error, index) => <li key={`${error.code}-${error.accountCode}-${index}`}>
             {error.accountCode ?? 'Pacote'}{error.centerCode ? ` / ${error.centerCode}` : ''}: {rotuloErro(error.code)}
           </li>)}</ul> : null}

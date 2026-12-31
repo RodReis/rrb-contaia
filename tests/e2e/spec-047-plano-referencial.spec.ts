@@ -100,6 +100,11 @@ test('F47: CSV, cobertura, publicação e histórico nos dois temas', async ({ p
   achados.push(await provarVisualmente(page, evidence, 'validado', {
     pronto: (p) => p.getByText('Pronto para publicação'), recarregar: false, semToasts: true,
   }));
+  // O axe e a rolagem da página não percebem texto que estoura um botão de altura fixa.
+  await page.setViewportSize({ width: 768, height: 900 });
+  const exceptionPicker = page.getByRole('button', { name: 'Referência da conta 1.1 no centro NORTE' });
+  expect(await exceptionPicker.evaluate((element) => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole('button', { name: 'Publicar versão' }).click();
   await page.getByRole('button', { name: 'Publicar versão', exact: true }).last().click();
   await expect(page.getByText('Versão referencial publicada.')).toBeVisible();

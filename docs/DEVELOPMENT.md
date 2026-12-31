@@ -147,12 +147,12 @@ Retomada em 31/12/2026, a partir do head `52105ba`; worktree isolada, sem altera
 - [x] Corrigir a formatação do histórico com teste de regressão; separar SHA-256 bruto e canônico no detalhe.
 - [x] Curar os códigos 1–6 de situações especiais de 2026 por tipo/período, sem habilitar 2026 ordinário. Proveniência e divergências dos códigos 7–9 em `packages/db/reference/README.md`.
 - [x] Implementar seleção do recorte, filtros na URL/SQL, paginação de 100 contas e comparação imutável entre versões na interface existente.
-- [ ] Ampliar testes de domínio, DTO, banco, concorrência, estados de tela e E2E.
-- [ ] Executar lint, typecheck, build e categorias obrigatórias no ambiente local; vincular relatórios à SPEC-047.
-- [ ] Autorrevisar, aplicar revisão visual/polimento equivalentes às skills indisponíveis, atualizar a mesma PR.
+- [x] Ampliar testes de domínio, DTO, banco, concorrência, estados de tela e E2E.
+- [x] Executar lint, typecheck, build e categorias obrigatórias; relatórios da SPEC-047 na CI `52996053548` (head `2182ae3`, sete jobs verdes).
+- [x] Autorrevisar e aplicar revisão visual/polimento equivalentes às skills indisponíveis: capturas da CI nos dois temas; corrigidos estouro da referência em 768 px, cobertura especial exibida como "Nenhum", plurais e título repetido. A migration 0122 fixa o vínculo dos filhos e o lote da prévia.
 - [ ] Obter CI verde, confirmar merge e publicar encerramento antes de `proplan:done`.
 
-Na retomada, 1.028 testes de domínio e 415 testes focados de API/autorização passaram em Node 24/Docker; a integração F47 passou 5/5 no PostgreSQL real (CSV, concorrência de publicação/importação, período especial e paginação). API e web passaram no typecheck. A prova final de tela/E2E e o gate permanecem pendentes.
+Na retomada, 1.028 testes de domínio e 415 testes focados de API/autorização passaram em Node 24/Docker; a integração F47 passou 5/5 no PostgreSQL real (CSV, concorrência de publicação/importação, período especial e paginação). API e web passaram no typecheck. Com a migration 0122 a integração passou 6/6. O E2E local não completou (wrapper temporário com `--webpack`, não suportado pelo projeto) e não conta como prova; a jornada foi provada no E2E da CI.
 
 Emenda de entrega autorizada pelo PI em 31/12/2026: eventos 7–9 permanecem como pendência explícita, `INDETERMINATE` e sem publicação, até esclarecer a fonte oficial. Isso não impede concluir a F47 após todas as provas e CI verde. Registro: [issue #61](https://github.com/RodReis/rrb-contaia/issues/61#issuecomment-8258797427).
 

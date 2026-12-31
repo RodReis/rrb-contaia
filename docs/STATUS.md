@@ -26,7 +26,7 @@ Fase de **fundação executável**. O bootstrap local está no repositório; nen
 
 ## 2. Kanban
 
-**Retomada da F47 em 31/12/2026:** [#61](https://github.com/RodReis/rrb-contaia/issues/61) em `proplan:doing`, [PR #170](https://github.com/RodReis/rrb-contaia/pull/170) em validação. Histórico, comparação de versões, filtros/paginação e recortes especiais de 2026 em implementação e prova. O quadro legado abaixo não é sincronização automática do GitHub; esta atualização não altera o índice de numeração (§3).
+**Retomada da F47 em 31/12/2026:** [#61](https://github.com/RodReis/rrb-contaia/issues/61) em `proplan:doing`, [PR #170](https://github.com/RodReis/rrb-contaia/pull/170) em validação. Histórico, comparação de versões, filtros/paginação e situações especiais 1–6 de 2026 implementados e provados; eventos 7–9 ficam `INDETERMINATE`, sem publicação, por pendência autorizada pelo PI. O quadro legado abaixo não é sincronização automática do GitHub; esta atualização não altera o índice de numeração (§3).
 
 | Coluna | Cards |
 |---|---|
