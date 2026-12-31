@@ -12,6 +12,8 @@ import { Campo } from '@/components/ui/campo';
 import { Button } from '@/components/ui/button';
 import { ConfirmacaoDeAcao } from '@/components/ui/confirmacao-de-acao';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { ErroDeTela, Skeleton } from '@/components/ui/estados';
+import { ErroDaApi } from '@/lib/http';
 import { ler } from '../importacao/api';
 import { compareReferenceDecisions, formatReferenceInstant } from './presentation';
 
@@ -28,13 +30,19 @@ const ConsultaSchema = z.object({
   calendarYear: z.number(), taxRegime: z.enum(['LUCRO_PRESUMIDO', 'SIMPLES_NACIONAL']),
   specialSituation: z.string().nullable(), applicability: z.enum(['APPLICABLE', 'OPTIONAL', 'INDETERMINATE']),
   selectedPackageId: z.string().nullable(), packages: z.array(PacoteSchema),
+  selectedDraftId: z.string().nullable().optional(),
   mappings: z.array(z.object({ id: z.string(), calendarYear: z.number(), taxRegime: z.enum(['LUCRO_PRESUMIDO', 'SIMPLES_NACIONAL']),
     specialSituation: z.string().nullable(), packageId: z.string(), applicability: z.enum(['APPLICABLE', 'OPTIONAL']),
+    periodStart: z.string().nullable().optional(), periodEnd: z.string().nullable().optional(),
+    eventDate: z.string().nullable().optional(),
     status: z.enum(['DRAFT', 'PUBLISHED', 'SUPERSEDED']), version: z.number().nullable(), revision: z.number(),
     canonicalSha256: z.string().nullable(), createdAt: z.string(), publishedAt: z.string().nullable(),
     discardedAt: z.string().nullable().optional() })),
   eligibleAccounts: z.array(z.object({ id: z.string(), code: z.string(), name: z.string(), nature: z.string(),
+    parentCode: z.string().nullable().optional(),
     accountClass: z.string().nullable(), costCenterPolicy: z.string().nullable(), complete: z.boolean() })),
+  eligibleCount: z.number().optional(),
+  page: z.object({ offset: z.number(), hasNext: z.boolean() }).optional(),
   eligibleCenters: z.array(z.object({ id: z.string(), code: z.string(), name: z.string() })).default([]),
   referenceAccounts: z.array(z.object({ code: z.string(), description: z.string(), sourceNature: z.string(),
     parentCode: z.string().nullable(), validFrom: z.string().nullable(), validTo: z.string().nullable(), status: z.string() })),
@@ -48,6 +56,8 @@ const VersaoSchema = z.object({
   mapping: z.object({ id: z.string(), status: z.enum(['DRAFT', 'PUBLISHED', 'SUPERSEDED']),
     version: z.number().nullable(), canonicalSha256: z.string().nullable(), sourceDocument: z.string(),
     sourceUrl: z.string(), packageRevision: z.string(), packageSha256: z.string(), sourceSha256: z.string(),
+    calendarYear: z.number().optional(), taxRegime: z.string().optional(), specialSituation: z.string().nullable().optional(),
+    periodStart: z.string().nullable().optional(), periodEnd: z.string().nullable().optional(), eventDate: z.string().nullable().optional(),
     packageCanonicalSha256: z.string(), discardedAt: z.string().nullable() }),
   decisions: z.array(z.object({ accountCode: z.string(), centerCode: z.string().nullable(),
     kind: z.enum(['MAPPED', 'NOT_APPLICABLE']), referenceCode: z.string().nullable(), reason: z.string().nullable() })),
@@ -179,6 +189,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const accountClass = params.get('referencialClasse') ?? 'ALL';
   const coverageFilter = params.get('referencialCobertura') ?? 'ALL';
   const centerFilter = params.get('referencialCentro') ?? 'ALL';
+  const pageOffset = Math.max(0, Number(params.get('referencialPagina') ?? '0') || 0);
   const periodStart = civilDateFromInput(params.get('referencialInicio') ?? '');
   const periodEnd = civilDateFromInput(params.get('referencialFim') ?? '');
   const eventDate = civilDateFromInput(params.get('referencialEvento') ?? '');
@@ -186,6 +197,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const updateFilter = (name: string, value: string) => {
     const next = new URLSearchParams(params.toString());
     if (value === '') next.delete(name); else next.set(name, value);
+    if (name !== 'referencialPagina') next.delete('referencialPagina');
     if (['referencialExercicio', 'referencialRegime', 'referencialSituacao', 'referencialInicio', 'referencialFim', 'referencialEvento'].includes(name)) {
       setVersaoId(null); setComparisonId(null); setValidacao(null);
       setEdicaoDecisoes(null); setEdicaoExcecoes(null); setPreviaCsv(null); setArquivoCsv(null);
@@ -199,11 +211,20 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   const [validacao, setValidacao] = useState<z.infer<typeof ValidacaoSchema> | null>(null);
   const [edicaoExcecoes, setEdicaoExcecoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
   const [edicaoDecisoes, setEdicaoDecisoes] = useState<{ key: string; values: Record<string, DecisaoRascunho> } | null>(null);
+  const queryScope = ['plano-referencial', empresaId, calendarYear, taxRegime, specialSituation, periodStart, periodEnd, eventDate];
   const consulta = useQuery({
-    queryKey: ['plano-referencial', empresaId, calendarYear, taxRegime, specialSituation, periodStart, periodEnd, eventDate],
+    queryKey: [...queryScope,
+      buscaConta, accountClass, coverageFilter, centerFilter, pageOffset],
     enabled: periodReady,
+    placeholderData: (previous, previousQuery) =>
+      JSON.stringify(previousQuery?.queryKey.slice(0, queryScope.length)) === JSON.stringify(queryScope) ? previous : undefined,
     queryFn: async () => {
       const params = new URLSearchParams({ calendarYear, taxRegime });
+      if (buscaConta !== '') params.set('accountSearch', buscaConta);
+      if (accountClass !== 'ALL') params.set('accountClass', accountClass);
+      if (coverageFilter !== 'ALL') params.set('coverage', coverageFilter);
+      if (centerFilter !== 'ALL') params.set('centerCode', centerFilter);
+      if (pageOffset > 0) params.set('offset', String(pageOffset));
       if (specialSituation !== 'NORMAL' && periodStart !== null && periodEnd !== null && eventDate !== null) {
         params.set('specialSituation', specialSituation);
         params.set('periodStart', periodStart); params.set('periodEnd', periodEnd); params.set('eventDate', eventDate);
@@ -213,7 +234,8 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
   });
   const pacote = consulta.data?.packages.find((item) => item.id === consulta.data?.selectedPackageId);
   const pacotesHistoricos = consulta.data?.packages.filter((item) => item.status !== 'AVAILABLE') ?? [];
-  const rascunho = consulta.data?.mappings.find((item) => item.status === 'DRAFT' && !item.discardedAt);
+  const rascunho = consulta.data?.mappings.find((item) => item.status === 'DRAFT' && !item.discardedAt
+    && (consulta.data.selectedDraftId === undefined || item.id === consulta.data.selectedDraftId));
   const versao = useQuery({ queryKey: ['plano-referencial-versao', empresaId, versaoId], enabled: versaoId !== null,
     queryFn: async () => VersaoSchema.parse(await ler(`/empresas/${empresaId}/plano-referencial/versoes/${versaoId}`)) });
   const comparison = useQuery({ queryKey: ['plano-referencial-versao', empresaId, comparisonId], enabled: comparisonId !== null,
@@ -246,7 +268,7 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       && (coverageFilter === 'ALL' || (coverageFilter === 'PENDING' ? !decisionComplete(decision) : decision?.kind === coverageFilter))
       && (centerFilter === 'ALL' || excecoes[`${item.code}\u0000${centerFilter}`] !== undefined);
   });
-  const totalContas = consulta.data?.eligibleAccounts.length ?? 0;
+  const totalContas = consulta.data?.eligibleCount ?? consulta.data?.eligibleAccounts.length ?? 0;
   const decisoesCompletas = Object.values(decisoes).filter(decisionComplete).length;
   const pendentes = Math.max(0, totalContas - decisoesCompletas);
 
@@ -368,9 +390,14 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
     </div>
 
     {!periodReady ? <p role="status" className="text-body-sm">Preencha as três datas no formato DD/MM/AAAA para consultar a cobertura.</p> : null}
-    {consulta.isPending && periodReady ? <p role="status" className="rounded-md border border-border p-md text-body-sm text-muted-foreground">Consultando a cobertura oficial…</p> : null}
-    {consulta.isError ? <div className="grid gap-sm"><p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-md text-body-sm">Falha ao consultar o catálogo referencial. Tente novamente.</p>
-      <Button variante="contorno" onClick={() => { void consulta.refetch(); }}>Tentar novamente</Button></div> : null}
+    {consulta.isPending && periodReady ? <div role="status" className="grid gap-md rounded-md border border-border p-md text-body-sm text-muted-foreground">
+      <p>Consultando a cobertura oficial…</p><Skeleton className="h-20 w-full" /><Skeleton className="h-32 w-full" />
+    </div> : null}
+    {consulta.isFetching && !consulta.isPending ? <p role="status" className="text-body-sm text-muted-foreground">Atualizando o mapeamento…</p> : null}
+    {consulta.isError ? <ErroDeTela titulo="Falha ao consultar o catálogo referencial"
+      descricao="Tente novamente. Se o problema continuar, informe o código ao suporte."
+      correlationId={consulta.error instanceof ErroDaApi ? consulta.error.problema.correlationId : undefined}
+      acao={<Button variante="contorno" onClick={() => { void consulta.refetch(); }}>Tentar novamente</Button>} /> : null}
 
     {consulta.data?.applicability === 'INDETERMINATE' ? <section role="status" className="grid gap-sm rounded-lg border border-warning/50 bg-warning/5 p-lg">
       <div className="flex flex-wrap items-center justify-between gap-sm">
@@ -432,7 +459,8 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
               const unusedCenters = (consulta.data?.eligibleCenters ?? []).filter((center) =>
                 excecoes[`${account.code}\u0000${center.code}`] === undefined);
               return <article key={account.id} role="listitem" className="grid gap-sm rounded-md border border-border bg-card p-md tablet:grid-cols-[minmax(0,1fr)_12rem_minmax(0,1.2fr)]">
-                <div><p className="font-mono text-label-sm">{account.code}</p><h5 className="text-title-sm">{account.name}</h5>
+                <div>{account.parentCode ? <p className="text-label-sm text-muted-foreground">Conta-pai {account.parentCode}</p> : null}
+                  <p className="font-mono text-label-sm tabular-nums">{account.code}</p><h5 className="text-title-sm">{account.name}</h5>
                   <p className="text-body-sm text-muted-foreground">Natureza oficial {natureza ?? 'sem correspondência'} · {accountClassLabels[account.accountClass ?? ''] ?? 'Sem classe'}</p>
                   {!account.complete ? <p className="text-body-sm text-destructive">Cadastro incompleto na F39</p> : null}
                 </div>
@@ -482,6 +510,15 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
               </article>;
             })}
         </div>
+        {consulta.data?.page !== undefined && (pageOffset > 0 || consulta.data.page.hasNext) ? <nav aria-label="Páginas das contas" className="flex flex-wrap items-center justify-between gap-sm">
+          <p className="text-body-sm">Página {Math.floor(pageOffset / 100) + 1} · até 100 contas por página</p>
+          <div className="flex gap-sm">
+            <Button variante="contorno" disabled={pageOffset === 0 || consulta.isFetching}
+              onClick={() => updateFilter('referencialPagina', String(Math.max(0, pageOffset - 100)))}>Página anterior</Button>
+            <Button variante="contorno" disabled={!consulta.data.page.hasNext || consulta.isFetching}
+              onClick={() => updateFilter('referencialPagina', String(pageOffset + 100))}>Próxima página</Button>
+          </div>
+        </nav> : null}
         {!somenteLeitura ? <section className="grid gap-sm rounded-lg border border-border bg-card p-md" aria-label="Importação CSV referencial">
           <div><h5 className="text-title-sm">Importar decisões por CSV</h5>
             <p className="text-body-sm text-muted-foreground">Colunas: codigo_conta;codigo_centro_custo;decisao;codigo_referencial;justificativa. Centro vazio altera o vínculo-base. A prévia não modifica o rascunho.</p></div>
@@ -536,7 +573,9 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
     {consulta.data !== undefined && consulta.data.mappings.length > 0 ? <section aria-labelledby="plano-referencial-historico" className="grid gap-sm">
       <h4 id="plano-referencial-historico" className="text-title-md">Rascunhos e versões</h4>
       <ul className="grid gap-sm">{consulta.data.mappings.map((mapping) => <li key={mapping.id} className="flex flex-wrap items-center justify-between gap-sm rounded-md border border-border p-md">
-        <span className="text-body-sm">{mapping.discardedAt ? 'Rascunho descartado' : mapping.status === 'DRAFT' ? 'Rascunho em edição' : `Versão ${mapping.version ?? '—'} · ${rotuloStatus(mapping.status)}`}</span>
+        <div><p className="text-body-sm">{mapping.discardedAt ? 'Rascunho descartado' : mapping.status === 'DRAFT' ? 'Rascunho em edição' : `Versão ${mapping.version ?? '—'} · ${rotuloStatus(mapping.status)}`}</p>
+          <p className="text-label-sm text-muted-foreground">{mapping.taxRegime === 'SIMPLES_NACIONAL' ? 'Simples Nacional · opcional' : 'Lucro Presumido'} · {
+            specialSituations.find((item) => item.valor === (mapping.specialSituation ?? 'NORMAL'))?.rotulo ?? 'Situação especial'}</p></div>
         <span className="font-mono text-label-sm text-muted-foreground">{mapping.canonicalSha256 === null ? `revisão ${mapping.revision}` : formatarHash(mapping.canonicalSha256)}</span>
         <Button variante="contorno" onClick={() => { setVersaoId(mapping.id); setComparisonId(null); }}>Consultar detalhes</Button>
       </li>)}</ul>
@@ -547,6 +586,12 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
       {versao.isPending ? <p role="status">Carregando versão…</p> : null}
       {versao.isError ? <p role="alert">Não foi possível carregar a versão. Tente novamente.</p> : null}
       {versao.data ? <>
+        {versao.data.mapping.calendarYear !== undefined ? <p className="text-body-sm">Exercício {versao.data.mapping.calendarYear} · {
+          versao.data.mapping.taxRegime === 'SIMPLES_NACIONAL' ? 'Simples Nacional · opcional' : 'Lucro Presumido'} · {
+            specialSituations.find((item) => item.valor === (versao.data.mapping.specialSituation ?? 'NORMAL'))?.rotulo ?? 'Situação especial'}</p> : null}
+        {versao.data.mapping.periodStart && versao.data.mapping.periodEnd ? <p className="font-mono text-body-sm tabular-nums">
+          Período {versao.data.mapping.periodStart.split('-').reverse().join('/')} a {versao.data.mapping.periodEnd.split('-').reverse().join('/')}
+          {' · '}Evento {versao.data.mapping.eventDate?.split('-').reverse().join('/')}</p> : null}
         <p className="text-body-sm">{versao.data.mapping.sourceDocument} · revisão {versao.data.mapping.packageRevision}</p>
         <a href={versao.data.mapping.sourceUrl} target="_blank" rel="noreferrer" className="w-fit text-label-md text-primary underline">Origem oficial</a>
         <dl className="grid gap-xs text-body-sm"><div><dt>Hash do arquivo</dt><dd className="break-all font-mono tabular-nums">{versao.data.mapping.sourceSha256}</dd></div>

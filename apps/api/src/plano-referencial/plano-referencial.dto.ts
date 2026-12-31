@@ -11,6 +11,11 @@ export const consultaPlanoReferencialSchema = z.object({
   taxRegime: z.enum(['LUCRO_PRESUMIDO', 'SIMPLES_NACIONAL']),
   specialSituation: z.string().trim().min(1).max(80).optional(),
   ...periodFields,
+  accountSearch: z.string().trim().max(240).optional(),
+  accountClass: z.enum(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE', 'COMPENSATION', 'OTHER']).optional(),
+  coverage: z.enum(['MAPPED', 'NOT_APPLICABLE', 'PENDING']).optional(),
+  centerCode: z.string().trim().min(1).max(120).optional(),
+  offset: z.coerce.number().int().min(0).max(1000000).optional(),
 });
 
 export const criarRascunhoReferencialSchema = z.object({

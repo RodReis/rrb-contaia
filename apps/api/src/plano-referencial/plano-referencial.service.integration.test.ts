@@ -158,5 +158,35 @@ describe('F47 CSV no PostgreSQL real', () => {
       .rejects.toMatchObject({ codigo: 'REFERENCE_MAPPING_INDETERMINATE' });
     const ordinary = await service.consultar(actor, companyId, 2026, 'LUCRO_PRESUMIDO', null);
     expect(ordinary.applicability).toBe('INDETERMINATE');
+    expect(ordinary.selectedDraftId).toBeNull();
+    expect(ordinary.mappings).toContainEqual(expect.objectContaining({ id: draft.mappingId, specialSituation: '1', status: 'PUBLISHED' }));
+    await expect(admin.query(`update app.company_reference_mapping set period_end='2026-07-01'
+      where id=$1`, [draft.mappingId])).rejects.toMatchObject({ code: '23001' });
+  });
+
+  it('pagina e filtra no SQL sem perder a contagem global de contas elegíveis', async () => {
+    const pagedCompany = await insertId(`insert into app.empresa(tenant_id,cnpj,razao_social,status,situacao)
+      values($1,$2,'Empresa F47 paginada','ATIVA','ativo') returning id`,
+    [tenantId, `8${suffix}`.padEnd(14, '0')]);
+    await admin.query(`insert into app.carteira_vinculo(tenant_id,usuario_id,empresa_id)
+      values($1,$2,$3)`, [tenantId, userId, pagedCompany]);
+    await admin.query(`insert into app.conta_contabil
+      (tenant_id,empresa_id,codigo,nome,tipo,natureza,classe_contabil,politica_centro_custo)
+      select $1,$2,'A'||lpad(n::text,3,'0'),'Conta '||n::text,'analitica','devedora','ASSET','OPTIONAL'
+      from generate_series(1,101) n`, [tenantId, pagedCompany]);
+    const actor = { tenantId, usuarioId: userId };
+    const first = await service.consultar(actor, pagedCompany, 2025, 'LUCRO_PRESUMIDO', null);
+    expect(first.eligibleCount).toBe(101);
+    expect(first.eligibleAccounts).toHaveLength(100);
+    expect(first.page).toEqual({ offset: 0, hasNext: true });
+    const last = await service.consultar(actor, pagedCompany, 2025, 'LUCRO_PRESUMIDO', null, { offset: 100 });
+    expect(last.eligibleAccounts).toHaveLength(1);
+    expect(last.page).toEqual({ offset: 100, hasNext: false });
+    const filtered = await service.consultar(actor, pagedCompany, 2025, 'LUCRO_PRESUMIDO', null,
+      { accountSearch: 'Conta 101', accountClass: 'ASSET', coverage: 'PENDING' });
+    expect(filtered.eligibleAccounts).toMatchObject([{ code: 'A101', name: 'Conta 101' }]);
+    expect(filtered.eligibleCount).toBe(101);
+    expect((await service.consultar(actor, pagedCompany, 2025, 'LUCRO_PRESUMIDO', null,
+      { accountClass: 'LIABILITY' })).eligibleAccounts).toEqual([]);
   });
 });

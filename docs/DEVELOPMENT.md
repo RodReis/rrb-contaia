@@ -144,15 +144,21 @@ Enquanto o fatiamento em MVP/SPEC não existir, esta tabela fica vazia — **ela
 
 Retomada em 31/12/2026, a partir do head `52105ba`; worktree isolada, sem alterar o checkout da F18.
 
-- [ ] Corrigir a formatação do histórico com teste de regressão.
-- [ ] Curar a cobertura oficial de situações especiais de 2026 por tipo e período, sem habilitar 2026 ordinário.
-- [ ] Completar seleção do recorte, filtros e comparação imutável entre versões na interface existente.
+- [x] Corrigir a formatação do histórico com teste de regressão; separar SHA-256 bruto e canônico no detalhe.
+- [x] Curar os códigos 1–6 de situações especiais de 2026 por tipo/período, sem habilitar 2026 ordinário. Proveniência e divergências dos códigos 7–9 em `packages/db/reference/README.md`.
+- [x] Implementar seleção do recorte, filtros na URL/SQL, paginação de 100 contas e comparação imutável entre versões na interface existente.
 - [ ] Ampliar testes de domínio, DTO, banco, concorrência, estados de tela e E2E.
 - [ ] Executar lint, typecheck, build e categorias obrigatórias no ambiente local; vincular relatórios à SPEC-047.
 - [ ] Autorrevisar, aplicar revisão visual/polimento equivalentes às skills indisponíveis, atualizar a mesma PR.
 - [ ] Obter CI verde, confirmar merge e publicar encerramento antes de `proplan:done`.
 
-Impedimento previamente registrado: a execução `46324055516` do GitHub Actions não iniciou jobs por bloqueio de cobrança da conta. Não é evidência de falha de teste, nem de aprovação.
+Na retomada, 1.028 testes de domínio e 415 testes focados de API/autorização passaram em Node 24/Docker; a integração F47 passou 5/5 no PostgreSQL real (CSV, concorrência de publicação/importação, período especial e paginação). API e web passaram no typecheck. A prova final de tela/E2E e o gate permanecem pendentes.
+
+Impedimento antigo: a execução `46324055516` não iniciou jobs por bloqueio de cobrança. A execução nova `52987988905` **iniciou normalmente**: banco passou; as falhas de lint/tipagem/teste foram diagnosticadas e estão sendo corrigidas no mesmo PR. Nenhum resultado dessa execução valida commits posteriores.
+
+Infra local: o Docker desta máquina não possuía instância ou volumes `contaia`. Foram inicializados o mesmo projeto e as portas/volumes definidos no Compose; nenhum volume anterior foi removido e os contêineres de outro projeto foram preservados. Não existe instância por fatia.
+
+Rollback da migration `0121`: mudança aditiva. Não remover colunas, versões ou contas após uso. Se necessário suspender o pacote especial, transicionar seu estado `AVAILABLE -> REVOKED` pelo procedimento administrativo versionado; versões publicadas e o pacote 2025 permanecem reproduzíveis. A aplicação não recebe privilégio para fazer essa manutenção.
 
 Detalhamento operacional de cada card em execução. Passo concluído fica marcado, com o PR que o entregou.
 

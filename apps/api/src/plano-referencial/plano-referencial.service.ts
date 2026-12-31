@@ -10,6 +10,10 @@ type Ator = Readonly<{ tenantId: string; usuarioId: string }>;
 type ReferencePeriod = Readonly<{
   periodStart?: string | null | undefined; periodEnd?: string | null | undefined; eventDate?: string | null | undefined;
 }>;
+type ReferenceFilters = ReferencePeriod & Readonly<{
+  accountSearch?: string | undefined; accountClass?: string | undefined;
+  coverage?: string | undefined; centerCode?: string | undefined; offset?: number | undefined;
+}>;
 type LinhaPacote = Readonly<{
   id: string; authority: string; sourceDocument: string; sourceUrl: string; layout: string; revision: string;
   coveredCalendarYears: number[]; coveredSpecialSituations: PacoteReferencial['specialSituations']; downloadedAt: Date;
@@ -45,7 +49,7 @@ export class PlanoReferencialService {
   }
 
   consultar(ator: Ator, empresaId: string, calendarYear: number, taxRegime: RegimeReferencial,
-    specialSituation: string | null, period: ReferencePeriod = {}) {
+    specialSituation: string | null, period: ReferenceFilters = {}) {
     return this.contexto(ator, async (cliente) => {
       const packages = await this.pacotes(cliente);
       const applicability = avaliarAplicabilidadeReferencial({
@@ -64,36 +68,57 @@ export class PlanoReferencialService {
         event_date::text as "eventDate",package_id as "packageId",applicability,status,version,revision,
         canonical_sha256 as "canonicalSha256",created_at as "createdAt",published_at as "publishedAt",
         discarded_at as "discardedAt"
-        from app.company_reference_mapping where company_id=$1 and calendar_year=$2 and tax_regime=$3
-          and special_situation is not distinct from $4
-          and period_start is not distinct from $5::date and period_end is not distinct from $6::date
-          and event_date is not distinct from $7::date order by version desc nulls first,created_at desc`,
-      [empresaId, calendarYear, taxRegime, specialSituation, period.periodStart ?? null, period.periodEnd ?? null, period.eventDate ?? null]);
-      const { rows: accounts } = await cliente.query(`select id,codigo as code,nome as name,natureza as nature,
-        classe_contabil as "accountClass",politica_centro_custo as "costCenterPolicy",
-        (classe_contabil is not null and politica_centro_custo is not null) as complete
-        from app.conta_contabil where empresa_id=$1 and tipo='analitica' and not arquivada order by codigo`, [empresaId]);
+        from app.company_reference_mapping where company_id=$1 and calendar_year=$2
+          order by version desc nulls first,created_at desc`,
+      [empresaId, calendarYear]);
+      const draft = mappings.find((item: { status: string; discardedAt: Date | null;
+        taxRegime: string; specialSituation: string | null; periodStart: string | null;
+        periodEnd: string | null; eventDate: string | null }) =>
+        item.status === 'DRAFT' && item.discardedAt === null && item.taxRegime === taxRegime
+        && item.specialSituation === specialSituation && item.periodStart === (period.periodStart ?? null)
+        && item.periodEnd === (period.periodEnd ?? null) && item.eventDate === (period.eventDate ?? null)) as { id: string } | undefined;
+      const offset = period.offset ?? 0;
+      const { rows: accounts } = await cliente.query(`select a.id,a.codigo as code,a.nome as name,a.natureza as nature,
+        a.conta_pai as "parentCode",a.classe_contabil as "accountClass",a.politica_centro_custo as "costCenterPolicy",
+        (a.classe_contabil is not null and a.politica_centro_custo is not null) as complete
+        from app.conta_contabil a
+        left join app.company_reference_mapping_entry b on b.mapping_id=$2 and b.account_id=a.id and b.center_id is null and b.active
+        where a.empresa_id=$1 and a.tipo='analitica' and not a.arquivada
+          and ($3::text is null or a.codigo ilike '%'||$3||'%' or a.nome ilike '%'||$3||'%')
+          and ($4::text is null or a.classe_contabil=$4)
+          and ($5::text is null or ($5='PENDING' and b.id is null) or b.kind=$5)
+          and ($6::text is null or exists (
+            select 1 from app.company_reference_mapping_entry x join app.centro_custo c on c.id=x.center_id
+            where x.mapping_id=$2 and x.account_id=a.id and x.active and c.codigo=$6
+          ))
+        order by a.codigo limit 101 offset $7`,
+      [empresaId, draft?.id ?? null, period.accountSearch || null, period.accountClass ?? null,
+        period.coverage ?? null, period.centerCode ?? null, offset]);
       const { rows: centers } = await cliente.query(`select id,codigo as code,nome as name
         from app.centro_custo where empresa_id=$1 and tipo='analitica' and not arquivada order by codigo`, [empresaId]);
       const selectedPackageId = applicability.packageId;
       const referenceAccounts = selectedPackageId === null ? [] : (await cliente.query(`select code,description,source_nature as "sourceNature",
         parent_code as "parentCode",valid_from as "validFrom",valid_to as "validTo",status
         from app.list_reference_accounting_accounts($1) where status='ACTIVE' and account_type='A'
-          and (valid_from is null or valid_from<=make_date($2,12,31))
-          and (valid_to is null or valid_to>=make_date($2,1,1)) order by code`, [selectedPackageId, calendarYear])).rows;
-      const draft = mappings.find((item: { status: string; discardedAt: Date | null }) =>
-        item.status === 'DRAFT' && item.discardedAt === null) as { id: string } | undefined;
+          and (valid_from is null or valid_from<=coalesce($3::date,make_date($2,12,31)))
+          and (valid_to is null or valid_to>=coalesce($4::date,make_date($2,1,1))) order by code`,
+      [selectedPackageId, calendarYear, period.periodEnd ?? null, period.periodStart ?? null])).rows;
       const decisions = draft === undefined ? [] : (await cliente.query(`select a.codigo as "accountCode",c.codigo as "centerCode",e.kind,
         e.reference_code as "referenceCode",e.reason from app.company_reference_mapping_entry e
         join app.conta_contabil a on a.id=e.account_id left join app.centro_custo c on c.id=e.center_id
         where e.mapping_id=$1 and e.active order by a.codigo,c.codigo`, [draft.id])).rows;
+      const { rows: counts } = await cliente.query<{ count: number }>(`select count(*)::integer as count
+        from app.conta_contabil where empresa_id=$1 and tipo='analitica' and not arquivada`, [empresaId]);
       return {
         company: companies[0], calendarYear, taxRegime, specialSituation,
         periodStart: period.periodStart ?? null, periodEnd: period.periodEnd ?? null, eventDate: period.eventDate ?? null,
         applicability: applicability.status,
         selectedPackageId: applicability.packageId,
+        selectedDraftId: draft?.id ?? null,
         mappings,
-        eligibleAccounts: accounts,
+        eligibleAccounts: accounts.slice(0, 100),
+        eligibleCount: counts[0]?.count ?? 0,
+        page: { offset, hasNext: accounts.length > 100 },
         eligibleCenters: centers,
         referenceAccounts,
         draftDecisions: decisions,
@@ -220,8 +245,8 @@ export class PlanoReferencialService {
         `select id,codigo as code,(tipo='analitica' and not arquivada) as eligible from app.centro_custo where empresa_id=$1`, [companyId]);
       const { rows: references } = await cliente.query<{ code: string; sourceNature: string; status: string; accountType: string; valid: boolean }>(
         `select r.code,r.source_nature as "sourceNature",r.status,r.account_type as "accountType",
-          (r.valid_from is null or r.valid_from<=make_date(m.calendar_year,12,31))
-          and (r.valid_to is null or r.valid_to>=make_date(m.calendar_year,1,1)) as valid
+          (r.valid_from is null or r.valid_from<=coalesce(m.period_end,make_date(m.calendar_year,12,31)))
+          and (r.valid_to is null or r.valid_to>=coalesce(m.period_start,make_date(m.calendar_year,1,1))) as valid
          from app.list_reference_accounting_accounts($1) r
          cross join app.company_reference_mapping m where m.id=$2`, [mapping.packageId, mappingId]);
       const accountsByCode = new Map(accounts.map((item) => [item.code, item]));
@@ -312,8 +337,10 @@ export class PlanoReferencialService {
   previsualizarCsv(ator: Ator, companyId: string, mappingId: string, expectedRevision: number,
     bytes: Uint8Array, correlationId: string) {
     return this.mutationContext(ator, companyId, async (cliente) => {
-      const mapping = (await cliente.query<{ packageId: string; calendarYear: number; revision: number; status: string; discardedAt: Date | null }>(
-        `select package_id as "packageId",calendar_year as "calendarYear",revision,status,discarded_at as "discardedAt"
+      const mapping = (await cliente.query<{ packageId: string; calendarYear: number; periodStart: string | null;
+        periodEnd: string | null; revision: number; status: string; discardedAt: Date | null }>(
+        `select package_id as "packageId",calendar_year as "calendarYear",period_start::text as "periodStart",
+         period_end::text as "periodEnd",revision,status,discarded_at as "discardedAt"
          from app.company_reference_mapping where id=$1 and company_id=$2 for update`, [mappingId, companyId])).rows[0];
       if (mapping === undefined) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_NOT_FOUND, 'Rascunho não encontrado.');
       if (mapping.status !== 'DRAFT' || mapping.discardedAt !== null || mapping.revision !== expectedRevision) {
@@ -370,9 +397,10 @@ export class PlanoReferencialService {
             from app.centro_custo where empresa_id=$1`, [companyId]);
         const { rows: references } = await cliente.query<{ code: string; sourceNature: string; active: boolean }>(
           `select code,source_nature as "sourceNature",
-            (status='ACTIVE' and account_type='A' and (valid_from is null or valid_from<=make_date($2,12,31))
-              and (valid_to is null or valid_to>=make_date($2,1,1))) as active
-            from app.list_reference_accounting_accounts($1)`, [mapping.packageId, mapping.calendarYear]);
+            (status='ACTIVE' and account_type='A' and (valid_from is null or valid_from<=coalesce($3::date,make_date($2,12,31)))
+              and (valid_to is null or valid_to>=coalesce($4::date,make_date($2,1,1)))) as active
+            from app.list_reference_accounting_accounts($1)`,
+          [mapping.packageId, mapping.calendarYear, mapping.periodEnd ?? null, mapping.periodStart ?? null]);
         const accountByCode = new Map(accounts.map((item) => [item.code, item]));
         const centerByCode = new Map(centers.map((item) => [item.code, item]));
         const referenceByCode = new Map(references.map((item) => [item.code, item]));
@@ -470,7 +498,7 @@ export class PlanoReferencialService {
   }
 
   private async diagnostico(cliente: PoolClient, companyId: string, mappingId: string,
-    packageId: string, calendarYear: number) {
+    packageId: string, calendarYear: number, period: ReferencePeriod = {}) {
     const { rows: accountRows } = await cliente.query<{ id: string; code: string; active: boolean; analytical: boolean; complete: boolean; accountClass: string | null }>(
       `select id,codigo as code,not arquivada as active,tipo='analitica' as analytical,
         (classe_contabil is not null and politica_centro_custo is not null) as complete,
@@ -481,9 +509,10 @@ export class PlanoReferencialService {
     const { rows: references } = await cliente.query<{ packageId: string; code: string; active: boolean; sourceNature: string }>(
       `select package_id as "packageId",code,
         (status='ACTIVE' and account_type='A' and source_nature in ('1','2','3','4')
-          and (valid_from is null or valid_from<=make_date($2,12,31))
-          and (valid_to is null or valid_to>=make_date($2,1,1))) as active,
-        source_nature as "sourceNature" from app.list_reference_accounting_accounts($1)`, [packageId, calendarYear]);
+          and (valid_from is null or valid_from<=coalesce($3::date,make_date($2,12,31)))
+          and (valid_to is null or valid_to>=coalesce($4::date,make_date($2,1,1)))) as active,
+        source_nature as "sourceNature" from app.list_reference_accounting_accounts($1)`,
+      [packageId, calendarYear, period.periodEnd ?? null, period.periodStart ?? null]);
     const { rows: entryRows } = await cliente.query<{ accountId: string; centerId: string | null;
       kind: 'MAPPED' | 'NOT_APPLICABLE'; referenceCode: string | null; reason: string | null;
       authorId: string; reviewedBy: string | null }>(
@@ -531,7 +560,7 @@ export class PlanoReferencialService {
         && applicability.packageId === mapping.packageId && applicability.status !== 'INDETERMINATE' ? []
         : [{ code: 'REFERENCE_PACKAGE_NOT_APPLICABLE', accountId: null, centerId: null,
           accountCode: null, centerCode: null }];
-      const diagnosis = await this.diagnostico(cliente, companyId, mappingId, mapping.packageId, mapping.calendarYear);
+      const diagnosis = await this.diagnostico(cliente, companyId, mappingId, mapping.packageId, mapping.calendarYear, mapping);
       const errors = [...packageError, ...diagnosis.errors];
       await cliente.query(`insert into app.company_reference_mapping_event
         (tenant_id,company_id,mapping_id,actor_id,action,result,details,correlation_id)
@@ -570,7 +599,7 @@ export class PlanoReferencialService {
         throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_PACKAGE_NOT_APPLICABLE, 'O pacote não cobre o exercício ou a situação do rascunho.');
       }
       const { centerRows, entryRows, errors } = await this.diagnostico(cliente, companyId, mappingId,
-        mapping.packageId, mapping.calendarYear);
+        mapping.packageId, mapping.calendarYear, mapping);
       if (errors.length > 0) throw new ErroDeDominio(CODIGOS_DE_ERRO.REFERENCE_MAPPING_INCOMPLETE,
         'A publicação foi bloqueada por pendências de cobertura ou compatibilidade.', [], { errors });
       const packageAccounts = await cliente.query<{ canonicalSha256: string }>(`select canonical_sha256 as "canonicalSha256" from app.list_reference_accounting_packages() where id=$1`, [mapping.packageId]);

@@ -155,6 +155,10 @@ Número global de cobertura é métrica ruim: premia testar o que é fácil. **C
 
 ## 7. Evidência e relatório
 
+**F47/SPEC-047 — retomada.** A integração `apps/api/src/plano-referencial/plano-referencial.service.integration.test.ts` usa PostgreSQL real como `contaia_app`: prévia sem efeitos, CSV atômico/idempotente, drift F39, negativa auditada após rollback, publicações concorrentes com versões monotônicas, confirmação concorrente de uma prévia sem duplicação, período especial comprovado e paginação/filtros no SQL. As mutações compartilham a trava de empresa da F39 antes de ler o catálogo. O domínio prova período inválido/ausente, tipo sem curadoria, 2026 ordinário indeterminado e compatibilidade contábil.
+
+A tela possui testes de regressão para o formatador de auditoria em São Paulo, comparação imutável por conta/centro, filtros na URL, Simples opcional, recorte especial e estados remotos. O E2E F47 foi ampliado para edição manual após CSV, substituição/comparação de versões, situação especial e leitura do auditor com mutação HTTP recusada. A existência do teste **não** equivale a execução: a PR registra os resultados e `not_run` separadamente. O escopo de artefatos da CI passa a `SPEC-047`; mantém regras, banco, tela, E2E, anti-drift e append-only.
+
 **F24/SPEC-024:** a evidência cobre canonicalização/redaction (regras), migração limpa, append-only, captura transacional e RLS (banco), lista/detalhe redigido/vazio/acessibilidade automatizada (tela), e revelação autorizada apenas a `admin_escritorio` com justificativa, confirmação, checagem de hash e evento append-only. A captura atual parte dos campos que F20–F22 persistem; não comprova prompt/contexto/ferramentas inexistentes nas origens. Exportação JSON/CSV é assíncrona, enfileirada, gera artefato com hash, registra manifesto/download e expira em 24 horas; banco focado e matriz RLS passaram após migration limpa. E2E de origem até exportação e prova visual autenticada em CLARO/ESCURO, 768/1024/1440 permanecem `not_run` nesta execução.
 
 Toda execução produz artefato bruto rastreável por **SPEC/issue** (`CLAUDE.md`):

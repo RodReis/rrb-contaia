@@ -4,7 +4,7 @@
 > O **Índice Fatia ↔ SPEC** (§3) é **fonte única da numeração** e é mantido pelo **Cowork**. O **progresso** (§2) é mantido pelo **Code**, dentro da PR.
 > Em conflito de merge neste arquivo: **a versão da `main` vence**; o Code reaplica só o próprio progresso (`CLAUDE.md`).
 
-**Atualizado em:** 08/11/2026
+**Atualizado em:** 31/12/2026
 
 ---
 
@@ -25,6 +25,8 @@ Fase de **fundação executável**. O bootstrap local está no repositório; nen
 ---
 
 ## 2. Kanban
+
+**Retomada da F47 em 31/12/2026:** [#61](https://github.com/RodReis/rrb-contaia/issues/61) em `proplan:doing`, [PR #170](https://github.com/RodReis/rrb-contaia/pull/170) em validação. Histórico, comparação de versões, filtros/paginação e recortes especiais de 2026 em implementação e prova. O quadro legado abaixo não é sincronização automática do GitHub; esta atualização não altera o índice de numeração (§3).
 
 | Coluna | Cards |
 |---|---|
