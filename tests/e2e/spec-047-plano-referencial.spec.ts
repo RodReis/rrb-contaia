@@ -1,6 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { expect, test } from '@playwright/test';
 import {
@@ -9,8 +10,7 @@ import {
 } from './fixtures/ambiente';
 import { provarVisualmente, type AchadosVisuais } from './fixtures/plano-contas';
 
-const admin = new Pool({ connectionString: process.env['DATABASE_URL']
-  ?? 'postgresql://contaia:contaia_local@127.0.0.1:15432/contaia' });
+let admin: Pool;
 const suffix = `${Date.now().toString().slice(-8)}${randomInt(100, 999)}`;
 const prefix = `f47-e2e-${suffix}`;
 const user = { usuario: `${prefix}-admin`, senha: `f47-visual-${suffix}-segura`, nome: 'Admin F47' };
@@ -22,6 +22,10 @@ let tenantId = '';
 let companyId = '';
 
 test.beforeAll(async () => {
+  // O Playwright pode repetir o par beforeAll/afterAll no mesmo worker sob fullyParallel.
+  // Cada grupo recebe seu próprio pool; nunca reutiliza um pool encerrado pelo grupo anterior.
+  admin = new Pool({ connectionString: process.env['DATABASE_URL']
+    ?? 'postgresql://contaia:contaia_local@127.0.0.1:15432/contaia' });
   const sub = await criarIdentidade(user);
   tenantId = await criarEscritorio(admin, tenantCnpj, `Escritório F47 ${suffix}`);
   const userId = await criarUsuario(admin, tenantId, sub, user, 'admin_escritorio');
@@ -40,14 +44,32 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await limparEscritorios(admin, [tenantCnpj]);
-  await removerIdentidadesComPrefixo(prefix);
-  await admin.end();
+  try {
+    await limparEscritorios(admin, [tenantCnpj]);
+    await removerIdentidadesComPrefixo(prefix);
+  } finally {
+    await admin.end();
+  }
 });
 
-test('F47: CSV, cobertura, publicação e histórico nos dois temas', async ({ page }) => {
+test('F47: CSV, cobertura, publicação e histórico nos dois temas', async ({ page, browser }) => {
   test.setTimeout(240_000);
   const achados: AchadosVisuais[] = [];
+  // As screen.png são placeholders inválidos: renderizar os HTMLs concretos, em contexto sem sessão.
+  const referenceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  try {
+    const reference = await referenceContext.newPage();
+    for (const [folder, name] of [
+      ['contaia_onboarding_de_clientes_importa_o_de_legados_rf_01', 'importacao'],
+      ['contaia_central_de_escritura_o_sped_ecd_malha_fiscal_preventiva_rf_03', 'escrituracao'],
+    ] as const) {
+      await reference.goto(pathToFileURL(resolve('docs/telas', folder, 'code.html')).href, { waitUntil: 'load', timeout: 60_000 });
+      await reference.evaluate(() => document.fonts.ready);
+      await reference.screenshot({ path: join(evidence, `referencia-${name}-1440.png`), fullPage: true });
+    }
+  } finally {
+    await referenceContext.close();
+  }
   await page.setViewportSize({ width: 1440, height: 900 });
   await entrarComo(page, user, '/contabil/estrutura-contabil');
   await page.getByRole('combobox', { name: 'Empresa da carteira' }).click();

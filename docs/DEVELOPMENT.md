@@ -154,6 +154,10 @@ Retomada em 31/12/2026, a partir do head `52105ba`; worktree isolada, sem altera
 
 Na retomada, 1.028 testes de domínio e 415 testes focados de API/autorização passaram em Node 24/Docker; a integração F47 passou 5/5 no PostgreSQL real (CSV, concorrência de publicação/importação, período especial e paginação). API e web passaram no typecheck. A prova final de tela/E2E e o gate permanecem pendentes.
 
+Emenda de entrega autorizada pelo PI em 31/12/2026: eventos 7–9 permanecem como pendência explícita, `INDETERMINATE` e sem publicação, até esclarecer a fonte oficial. Isso não impede concluir a F47 após todas as provas e CI verde. Registro: [issue #61](https://github.com/RodReis/rrb-contaia/issues/61#issuecomment-8258797427).
+
+Backup anterior à recriação apenas da API: `C:\Users\rodrigo\AppData\Local\Temp\opencode\contaia-backup-20261231-122914`, com dump PostgreSQL restaurado em banco temporário e contagem conferida, Redis validado por `redis-check-rdb`, arquivo MinIO conferido e cópia do material local do cofre. Nenhum volume foi removido. A recriação remonta os segredos de teste com o UID correto; não amplia sua permissão. O cache `.pnpm-store` foi excluído do contexto: a transferência incremental caiu de 767,62 MB/252 s para 332,26 kB/1,1 s.
+
 Impedimento antigo: a execução `46324055516` não iniciou jobs por bloqueio de cobrança. A execução nova `52987988905` **iniciou normalmente**: banco passou; as falhas de lint/tipagem/teste foram diagnosticadas e estão sendo corrigidas no mesmo PR. Nenhum resultado dessa execução valida commits posteriores.
 
 Infra local: o Docker desta máquina não possuía instância ou volumes `contaia`. Foram inicializados o mesmo projeto e as portas/volumes definidos no Compose; nenhum volume anterior foi removido e os contêineres de outro projeto foram preservados. Não existe instância por fatia.

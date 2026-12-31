@@ -90,6 +90,7 @@ const ReferenciaPicker = ({ label, value, options, disabled, onChange }: {
   const selected = options.find((option) => option.code === value);
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild><Button type="button" variante="contorno" disabled={disabled}
+      className="h-auto min-h-10 w-full justify-start whitespace-normal text-left"
       aria-label={label} aria-expanded={open}>{selected ? `${selected.code} · ${selected.description}` : 'Selecionar referência'}</Button></PopoverTrigger>
     <PopoverContent align="start" className="w-[min(28rem,calc(100vw-2rem))] p-sm">
       <label className="grid gap-xs text-label-sm">Pesquisar conta referencial
@@ -133,7 +134,7 @@ const CentroPicker = ({ label, centers, disabled, onSelect }: {
   </Popover>;
 };
 
-const formatarHash = (hash: string): string => `${hash.slice(0, 12)}…${hash.slice(-8)}`;
+const formatarHash = (hash: string): string => `${hash.slice(0, 8)}…${hash.slice(-4)}`;
 const rotuloStatus = (status: string): string => ({ DRAFT: 'Rascunho', PUBLISHED: 'Publicada',
   SUPERSEDED: 'Substituída', AVAILABLE: 'Disponível', REVOKED: 'Revogado',
   UNAVAILABLE: 'Indisponível' })[status] ?? status;
@@ -422,6 +423,14 @@ export const PlanoReferencial = ({ empresaId, somenteLeitura = false }: { empres
           <div><dt className="text-muted-foreground">SHA-256 do arquivo</dt><dd className="font-mono">{formatarHash(pacote.sourceSha256)}</dd></div>
           <div><dt className="text-muted-foreground">SHA-256 canônico</dt><dd className="font-mono">{formatarHash(pacote.canonicalSha256)}</dd></div>
         </dl>
+        <details className="text-body-sm">
+          <summary className="cursor-pointer text-label-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Origem e hashes completos</summary>
+          <div className="mt-sm grid gap-sm">
+            <a href={pacote.sourceUrl} target="_blank" rel="noreferrer" className="w-fit text-primary underline">Consultar fonte oficial do pacote</a>
+            <p className="break-all font-mono text-code-sm tabular-nums">Arquivo: {pacote.sourceSha256}</p>
+            <p className="break-all font-mono text-code-sm tabular-nums">Conteúdo normalizado: {pacote.canonicalSha256}</p>
+          </div>
+        </details>
       </section>
       {!somenteLeitura && rascunho === undefined ? <Button variante="primaria" onClick={() => criarRascunho.mutate()} disabled={criarRascunho.isPending}>Criar rascunho do exercício</Button> : null}
       {rascunho !== undefined ? <section aria-labelledby="decisoes-referenciais" className="grid gap-md">
